@@ -84,7 +84,7 @@
 ## Version 1.4.8
 
 - Added: reminders can now reach your phone as a notification. With Settings → Reminders on, the app registers the phone for notifications; "Send a test" sends one straight away — your due payments if any are due, otherwise a short confirmation. The daily 08:00 reminder comes next
-- Added: a notification also updates the count on the app icon while the app is closed; tapping it opens Regular payments
+- Added: a notification also updates the count on the app icon while the app is closed; tapping it opens Recurring
 - Changed: phones that turned reminders on in 1.4.7 are registered for notifications the next time the app opens
 
 ## Version 1.4.7
@@ -153,7 +153,7 @@
 - Fixed: "Change category" on a selection offers only categories of the selected rows' kind and leaves transfers alone, so income can no longer end up under an expense category
 - Fixed: a recurring payment is always in its account's currency — it used to default to hryvnia, so a 400 subscription on a dollar card took $400 off it
 - Changed: recurring payments take a "Next payment" date instead of a day of the month, so a new one isn't asked for a month late, a yearly one can be set to its real month, and moving the day applies from the next payment
-- Fixed: double-tapping "Add now" on a recurring payment posted it twice
+- Fixed: double-tapping "Add" on a due recurring payment posted it twice
 
 ## Version 1.3.7
 
@@ -166,7 +166,7 @@
 - Fixed: the Reports table header scrolled away with the page; the header, the totals row and the category column now stay in place while you scroll
 - Added: transaction rows on Home and in a report's tap-through list show the date — History still groups by day headings instead
 - Fixed: the initial of whoever entered a transaction now sits on the row's right edge, under the amount
-- Changed: each recurring payment is shown only to the person who set it up, in Regular payments and in the "due" prompt on Home. Existing schedules go to whoever last posted or skipped them
+- Changed: each recurring payment is shown only to the person who set it up, in Recurring and in the "due" prompt on Home. Existing schedules go to whoever last posted or skipped them
 - Added: "All expenses" and "All income" in History's category filter
 - Fixed: the Member filter in History and the per-member report's list matched whoever last edited a transaction instead of who entered it
 
@@ -180,7 +180,7 @@
 
 ## Version 1.3.3
 
-- Added: swipe a row in Regular payments to delete the schedule, with an undo in the toast. Deleting
+- Added: swipe a row in Recurring to delete the schedule, with an undo in the toast. Deleting
   was only possible from inside the editor, behind a hold at the bottom of a form you had no other
   reason to open — so pausing looked like the only way to stop a subscription
 

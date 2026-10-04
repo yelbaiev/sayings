@@ -2,7 +2,7 @@
 
 One Cloudflare Worker serves both the SPA and the API. The client mirrors the entire dataset
 locally and computes everything, including reports, on-device. The Worker syncs, fetches FX
-rates, stores files, and backs up — it never computes a report.
+rates, stores files, backs up and sends due-payment reminders — it never computes a report.
 
 ```
                     Cloudflare Access (Zero Trust)
@@ -10,12 +10,14 @@ rates, stores files, and backs up — it never computes a report.
                               ▼
 ┌──────────────────────────────────────────────────────────┐
 │  Worker  (worker/index.ts)                               │
-│    /api/*  → auth.ts → sync.ts / fx.ts / backup.ts       │
-│    else    → ASSETS (the SPA)                            │
-│    cron    → FX refresh → reconcile → R2 snapshot        │
-└───────────┬──────────────────────────┬───────────────────┘
-            │                          │
-        D1 (SQLite)                R2 (backups, receipts)
+│    /api/*  → auth.ts → sync / fx / backup / push         │
+│    else    → ASSETS (the SPA + service worker)           │
+│    cron 00:30 UTC → FX → reconcile → R2 snapshot         │
+│    cron hourly :07 → reminders.ts (sends from 08:00 Kyiv)│
+└───────────┬──────────────────────────┬────────┬──────────┘
+            │                          │        │ Web Push (encrypted, VAPID-signed)
+        D1 (SQLite)       R2 (backups, receipts)  ▼
+                                         Apple / Google push service → phone
             ▲
             │  POST /api/sync   whole-row upserts, LWW on updated_at
             │  GET  /api/fx     rates by date
@@ -33,13 +35,14 @@ rates, stores files, and backs up — it never computes a report.
 
 | Directory | Responsibility |
 | --- | --- |
-| `worker/` | Access verification, sync, FX, backup. No business logic beyond persistence. |
+| `worker/` | Access verification, sync, FX, backup, Web Push. No business logic beyond persistence. |
 | `shared/` | Imported by both sides: zod schema, money, currency, CSV import. |
 | `src/db/` | Local mirror, outbox, sync client, read queries. The only place that writes. |
 | `src/lib/` | Pure functions: report engine, budget engine, FX lookup, prediction, calculator. |
 | `src/features/` | Screens. Read through `src/db/queries`, write through `src/db/mutations`. |
 | `src/ui/` | Primitives. `Amount` is the only component that renders money. |
 | `src/i18n/` | Three flat dictionaries. No hardcoded strings in components. |
+| `public/` | Static assets, the hand-maintained `manifest.webmanifest`, and `push-sw.js` (the push handler the generated service worker imports). |
 
 ## Data flow for a saved transaction
 
@@ -50,6 +53,64 @@ rates, stores files, and backs up — it never computes a report.
 4. The sync client drains the outbox, sends whole rows, and applies the server's response —
    including the caller's own rows with their server-assigned `rev`.
 5. Every open screen updates through `useLiveQuery`, on both devices.
+
+## Ways into a new entry
+
+All of them end in the same `EntrySheet`, opened by the Shell (`src/app/Shell.tsx`) with an optional
+starting kind:
+
+| Entry point | Where | Notes |
+| --- | --- | --- |
+| Tap **+** | every screen | Opens a new entry. |
+| Hold **+** / right-click **+** | every screen | `AddMenu` (`src/app/AddMenu.tsx`): Repeat last (named, with its amount), Expense, Income, Transfer. Holding used to repeat at once; it moved into the menu so it says what it will record. |
+| `E` / `I` / `T` / `N` | desktop keyboard | Keyed on `event.code`, so they work on a Cyrillic layout. |
+| `/?add=expense\|income\|transfer` | any link | Read once at launch into the sheet's initial state, then removed with `replace`. |
+| App-icon shortcuts | Android, desktop Chrome/Edge | `shortcuts` in `public/manifest.webmanifest`, pointing at the links above. iOS does not show manifest shortcuts for home-screen web apps, hence the menu on **+**. |
+| Repeat tile, quick tiles | Home | Post without opening the sheet. |
+
+Saves, quick tiles, repeats, hold-to-delete and swipe actions call `haptic()` (`src/lib/haptics.ts`):
+`navigator.vibrate` on Android, a silent no-op on iPhone, which has no Vibration API.
+
+## Reminders
+
+A count of the member's due recurring payments on the app icon, and one notification a morning.
+Plan and decisions: [`docs/plans/push-reminders.md`](docs/plans/push-reminders.md).
+
+**On the phone.** Settings → Reminders sets a per-device preference (`DevicePrefs.reminders`) after
+the browser grants notification permission. iOS needs that permission before a badge shows, and
+only offers it to the home-screen app. While reminders are on, the Shell:
+
+- sets the badge from `useDueRecurring()` whenever the count changes;
+- re-registers the phone for push on every start (`subscribePush`, `src/lib/notifications.ts`).
+  That is idempotent, and re-subscribes if the server key changed.
+
+**The push path.** `worker/push.ts` encrypts each message to the phone (RFC 8291, `aes128gcm`) and
+signs the request (RFC 8292 VAPID), all on WebCrypto. The Node `web-push` library doesn't run on
+Workers. The encryption is pinned to RFC 8291's published test vector. The message carries its own
+title, body, badge count and URL, so `public/push-sw.js` never fetches. A phone woken in the
+background may have no Access session. The handler shows the notification (iOS requires one per
+push), sets the badge, and opens `/recurring` on tap.
+
+**The daily run.** The hourly cron calls `runReminders` (`worker/reminders.ts`). It does nothing
+before 08:00 `Europe/Kyiv`. After that, it sends one message per phone that has not had today's
+reminder, but only if the owner has payments due. The due rule is the same as the client's:
+`active`, `next_on <= today`, `created_by` (falling back to `updated_by`). `last_sent_at` is stamped
+only by this job, so a "Send a test" never suppresses the morning reminder. Hourly rather than one
+fixed UTC time keeps 08:00 through the clock change and recovers from a missed run.
+
+**Surface and storage:**
+
+| | |
+| --- | --- |
+| `GET /api/push/key` | The public key, or `null` when push isn't configured. |
+| `POST /api/push/subscribe` | Stores the caller's phone. Endpoints are accepted only on Apple, Google, Mozilla and Microsoft push hosts, so the Worker can't be pointed at an arbitrary URL. |
+| `DELETE /api/push/subscribe` | Removes the caller's own phone only. |
+| `POST /api/push/test` | Sends to the caller's phones now. |
+| `push_subscriptions` (migration 0016) | Device state: not synced, not exported, not backed up; a restore clears it. A 404/410 from the push service deletes the row. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Worker secrets, created by `npm run push:keys`. All optional: without them the badge still works and push is skipped. |
+
+Endpoints are capability URLs, so they never appear in responses or logs; a test asserts the push
+module has no `console` call.
 
 ## Invariants
 

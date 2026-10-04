@@ -94,8 +94,11 @@ every Access JWT and the team domain is visible in the sign-in URL. See
 [`.env.example`](.env.example) for where to find them in the Zero Trust dashboard. They live in
 `wrangler.jsonc` `vars` for deploys and in `.dev.vars` (gitignored) for local work.
 
-No secrets belong in this repo, in any file, ever. If one is genuinely needed later it goes in
-`wrangler secret put NAME`.
+No secrets belong in this repo, in any file, ever. The only ones the app uses are the optional
+reminder keys (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`), which
+`npm run push:keys -- --subject https://your-app.workers.dev` creates and stores with
+`wrangler secret put` without displaying the private key. Without them everything works except the
+reminder notification. See [SELF-HOSTING.md](SELF-HOSTING.md#reminders-optional).
 
 The Worker **fails closed**: if `POLICY_AUD` is unset or still holds the `CHANGEME` placeholder,
 every `/api/*` route refuses the request rather than silently accepting an unverified one.
@@ -133,7 +136,7 @@ shared/      Imported by BOTH client and worker — schema, money, currency
 src/         React client (local-first; reads only from IndexedDB)
 migrations/  D1 schema — forward-only, see docs/decisions/
 tests/       unit/ (pure engines) worker/ (real D1 + R2) fixtures/ (synthetic)
-docs/        decisions/ (ADRs)
+docs/        decisions/ (ADRs), plans/ (phased plans), user-guide/ (how-to pages)
 ```
 
 `shared/` is type-checked under both `tsconfig.json` (DOM libs) and `tsconfig.worker.json` (no
