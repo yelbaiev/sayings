@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 1.6.2
+
+- Added: the Budgets page shows what all your limits add up to this month, in your main currency. Limits in another currency are converted at today's rate; if one has no rate yet, the total says it's left out
+
 ## Version 1.6.1
 
 - Changed: the app icon's coins are graphite instead of gold, stacked two, four and three from left to right. Remove SAYings from the iPhone home screen and add it again to see the new icon
