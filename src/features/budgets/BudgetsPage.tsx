@@ -7,9 +7,10 @@ import { newId, put, remove } from "~/db/mutations";
 import { useCategories } from "~/db/queries";
 import { useToBase } from "~/db/useRates";
 import { AmountField } from "~/features/entry/AmountField";
-import { formatMoney, formatMonth } from "~/lib/format";
+import { monthlyTotal } from "~/lib/budget-engine";
+import { formatMoney, formatMonth, monthOf, todayIso } from "~/lib/format";
 import { useLiveQuery } from "dexie-react-hooks";
-import { Amount, Chip, EmptyState, Field, IconChip, Sheet } from "~/ui";
+import { Amount, Chip, EmptyState, Field, IconChip, SecondaryAmount, Sheet } from "~/ui";
 import { Button } from "~/ui/Button";
 import { HoldButton } from "~/ui/HoldButton";
 import { cn } from "~/lib/cn";
@@ -24,7 +25,8 @@ import { HINT, LIST, PAGE, PAGE_TITLE, ROW, ROW_SUB, ROW_TITLE } from "~/ui/reci
  * amount, done. Two places showing the same comparison in two different ways was the complexity.
  */
 export function BudgetsPage() {
-  const { t, locale } = useApp();
+  const { t, locale, baseCurrency } = useApp();
+  const toBase = useToBase(baseCurrency);
   const categories = useCategories("expense");
   const budgets = useLiveQuery(async () => db.budgets.toArray());
   const [editing, setEditing] = useState<Budget | "new" | null>(null);
@@ -45,6 +47,23 @@ export function BudgetsPage() {
       }));
   }, [budgets, categories]);
 
+  /*
+   * What all the limits add up to this month, in the main currency, with the second currency
+   * beside it. Counted per category, so an older one-month limit replaces the standing one for its
+   * month rather than adding to it.
+   */
+  const month = monthOf(todayIso());
+  const total = useMemo(
+    () =>
+      monthlyTotal(
+        rows.map((row) => row.budget),
+        categories.map((c) => c.id),
+        month,
+        toBase,
+      ),
+    [rows, categories, month, toBase],
+  );
+
   return (
     <div className={PAGE}>
       <div className="mb-2 flex items-center justify-between gap-3">
@@ -54,6 +73,23 @@ export function BudgetsPage() {
         </Button>
       </div>
       <p className={cn(HINT, "mb-4")}>{t("budgets.hint")}</p>
+
+      {rows.length > 0 && (
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <span className="min-w-0">
+            <span className={ROW_TITLE}>{t("budgets.total")}</span>
+            <span className={ROW_SUB}>
+              {total.unconverted > 0
+                ? t("budgets.totalMissing", { count: total.unconverted })
+                : formatMonth(month, locale)}
+            </span>
+          </span>
+          <span className="text-right">
+            <Amount minor={total.total} currency={baseCurrency} tone="neutral" />
+            <SecondaryAmount minor={total.total} />
+          </span>
+        </div>
+      )}
 
       {rows.length === 0 ? (
         <EmptyState icon="🎯" message={t("budgets.empty")} />

@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 1.6.4
+
+- Added: the Budgets page shows what all your limits add up to this month, under the intro text, in your main currency with the second currency beside it. Limits in another currency are converted at today's rate; if one has no rate yet, the total says it's left out
+
 ## Version 1.6.3
 
 - Removed: the monthly total on the Budgets page (added in 1.6.2) is rolled back; the page is back to the plain list of limits
