@@ -5,12 +5,12 @@ import { useApp } from "~/app/AppContext";
 import { db } from "~/db/dexie";
 import { newId, put, remove } from "~/db/mutations";
 import { useCategories } from "~/db/queries";
-import { useToBase } from "~/db/useRates";
+import { useConvertAtLatest, useToBase } from "~/db/useRates";
 import { AmountField } from "~/features/entry/AmountField";
 import { monthlyTotal } from "~/lib/budget-engine";
 import { formatMoney, formatMonth, monthOf, todayIso } from "~/lib/format";
 import { useLiveQuery } from "dexie-react-hooks";
-import { Amount, Chip, EmptyState, Field, IconChip, SecondaryAmount, Sheet } from "~/ui";
+import { Amount, Chip, EmptyState, Field, IconChip, Sheet } from "~/ui";
 import { Button } from "~/ui/Button";
 import { HoldButton } from "~/ui/HoldButton";
 import { cn } from "~/lib/cn";
@@ -25,8 +25,10 @@ import { HINT, LIST, PAGE, PAGE_TITLE, ROW, ROW_SUB, ROW_TITLE } from "~/ui/reci
  * amount, done. Two places showing the same comparison in two different ways was the complexity.
  */
 export function BudgetsPage() {
-  const { t, locale, baseCurrency } = useApp();
+  const { t, locale, baseCurrency, enabledCurrencies } = useApp();
   const toBase = useToBase(baseCurrency);
+  const convert = useConvertAtLatest(baseCurrency);
+  const otherCurrencies = enabledCurrencies.filter((c) => c !== baseCurrency);
   const categories = useCategories("expense");
   const budgets = useLiveQuery(async () => db.budgets.toArray());
   const [editing, setEditing] = useState<Budget | "new" | null>(null);
@@ -86,7 +88,18 @@ export function BudgetsPage() {
           </span>
           <span className="text-right">
             <Amount minor={total.total} currency={baseCurrency} tone="neutral" />
-            <SecondaryAmount minor={total.total} />
+            {/* Every household currency, not the per-device second one: a total either partner
+                reads on any phone should read the same. */}
+            {otherCurrencies.map((currency) => {
+              const converted = convert(total.total, baseCurrency, currency);
+              return (
+                converted !== null && (
+                  <span key={currency} className="sensitive block text-xs text-muted-foreground">
+                    ≈ {formatMoney(converted, currency, locale)}
+                  </span>
+                )
+              );
+            })}
           </span>
         </div>
       )}
@@ -144,16 +157,17 @@ function BudgetSheet({
   categories: Category[];
   onClose: () => void;
 }) {
-  const { t, me, locale, baseCurrency, secondaryCurrency } = useApp();
-  const toBase = useToBase(baseCurrency);
+  const { t, me, locale, baseCurrency, enabledCurrencies } = useApp();
+  const convert = useConvertAtLatest(baseCurrency);
 
   /*
-   * The main currency, the second one from Settings, and — when editing — whatever the budget is
-   * already in, so a limit set before the second currency changed can still be saved as it is.
+   * Every household currency, base first, and — when editing — whatever the budget is already in,
+   * so a limit set in a currency since switched off can still be saved as it is. Household-wide
+   * rather than the per-device second currency, so both partners get the same choice.
    */
   const currencies = [
     ...new Set(
-      [baseCurrency, secondaryCurrency, budget?.currency as Currency | undefined].filter(
+      [baseCurrency, ...enabledCurrencies, budget?.currency as Currency | undefined].filter(
         (c): c is Currency => !!c,
       ),
     ),
@@ -228,13 +242,21 @@ function BudgetSheet({
         />
       </Field>
 
-      {currency !== baseCurrency && amountMinor !== null && amountMinor > 0 && (
+      {/* The limit in every other household currency as it is typed, so either can be the one
+          entered. Only a missing rate *to the base* matters: that one keeps it out of the total. */}
+      {currencies.length > 1 && amountMinor !== null && amountMinor > 0 && (
         <p className="sensitive mt-1.5 text-xs text-muted-foreground">
           {(() => {
-            const inBase = toBase(amountMinor, currency);
-            return inBase === null
-              ? t("budgets.noRate", { currency })
-              : t("budgets.inBase", { amount: formatMoney(inBase, baseCurrency, locale) });
+            if (convert(amountMinor, currency, baseCurrency) === null) {
+              return t("budgets.noRate", { currency });
+            }
+            const others = currencies
+              .filter((c) => c !== currency)
+              .flatMap((c) => {
+                const converted = convert(amountMinor, currency, c);
+                return converted === null ? [] : [formatMoney(converted, c, locale)];
+              });
+            return t("budgets.inBase", { amount: others.join(" · ") });
           })()}
         </p>
       )}

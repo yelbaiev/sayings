@@ -11,8 +11,10 @@ reports, how much you actually spent against it.
    **Monthly limit** and tap **Save**. The Budgets page is the list of your limits with their
    total above it (see [See what your budgets add up to](see-what-your-budgets-add-up-to.md)); tap
    a limit to change or delete it.
-   - If you've chosen a second currency in **Settings → Second currency**, buttons such as
-     **UAH** and **EUR** appear above the limit. Pick **EUR** to set the limit in euros.
+   - If more than one currency is on in **Settings → Currencies → Currencies you use**, buttons
+     such as **UAH** and **EUR** appear above the limit. Pick **EUR** to set the limit in euros.
+     Under the limit you see it converted into the other currencies, for example
+     "≈ ₴32 657 at today's rate".
 2. Open **Reports → This month**. Each category with a budget shows "of ₴50 000" under what you
    spent. Tap a bar under the chart to look at another month.
 3. In **Reports → By category** (the table), the budget is shown under each category's name.

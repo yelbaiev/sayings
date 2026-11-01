@@ -55,6 +55,24 @@ export function fromBaseAtLatest(
 }
 
 /**
+ * Any currency to any other at today's rate, through the base. Null when either side has no rate.
+ * For figures shown in every household currency at once — a budget limit as it is typed.
+ */
+export function useConvertAtLatest(
+  base: Currency,
+): (minor: number, from: Currency, to: Currency) => number | null {
+  const rates = useLatestRates(base);
+  return useCallback(
+    (minor: number, from: Currency, to: Currency) => {
+      if (from === to) return minor;
+      const inBase = toBaseAtLatest(minor, from, rates, base);
+      return inBase === null ? null : fromBaseAtLatest(inBase, to, rates, base);
+    },
+    [rates, base],
+  );
+}
+
+/**
  * `toBaseAtLatest` bound to today's rates, for engines that take a converter — budget limits set in a
  * second currency. Stable while the rates are, so it can sit in a memo's dependencies.
  */

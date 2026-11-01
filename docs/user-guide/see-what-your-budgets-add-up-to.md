@@ -10,20 +10,21 @@ month, in hryvnias and in euros, without adding them up yourself.
 1. Open **Settings → Budgets**.
 2. Look under the line "A monthly limit per category…", above the list. **Total this month** shows
    the sum of all your limits.
-3. To see the total in euros as well, choose **EUR** in **Settings → Second currency**.
+3. The total is also shown in every other currency turned on in **Settings → Currencies →
+   Currencies you use**. To see it in euros, make sure **EUR** is on there.
 
 ## What success looks like
 
 - **Total this month** with the current month under it, and the total on the right, for example
   "₴132 200".
-- Under the total, the same amount in your second currency at today's rate, for example
-  "≈ €2 750".
+- Under the total, the same amount in each of your other currencies at today's rate, for example
+  "≈ €2 750". Both of you see the same lines, on any phone.
 - A limit set in euros is counted too, converted to hryvnias at today's rate.
 
 ## If it doesn't work
 
-- **No euro line** — no second currency is chosen in **Settings → Second currency**, or the app
-  has no euro rate yet. It appears once rates update, usually overnight.
+- **No euro line** — EUR isn't turned on in **Currencies you use**, or the app has no euro rate
+  yet. It appears once rates update, usually overnight.
 - **"Leaves out 1 budget with no exchange rate yet"** — a limit is in a currency the app has no
   rate for. The total skips it until a rate arrives.
 - **The total is lower or higher than the list adds up to** — a limit set for one particular month

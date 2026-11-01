@@ -1,5 +1,10 @@
 # Changelog
 
+## Version 1.6.5
+
+- Changed: a budget can be set in any currency from Settings → Currencies you use (say hryvnias or euros), whatever this phone's second currency is. As you type the limit, it's shown converted into the others at today's rate
+- Changed: the budgets total is shown in every currency you use, not only in the second currency picked on this phone
+
 ## Version 1.6.4
 
 - Added: the Budgets page shows what all your limits add up to this month, under the intro text, in your main currency with the second currency beside it. Limits in another currency are converted at today's rate; if one has no rate yet, the total says it's left out
