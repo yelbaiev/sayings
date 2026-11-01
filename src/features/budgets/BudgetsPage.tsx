@@ -7,7 +7,8 @@ import { newId, put, remove } from "~/db/mutations";
 import { useCategories } from "~/db/queries";
 import { useToBase } from "~/db/useRates";
 import { AmountField } from "~/features/entry/AmountField";
-import { formatMoney, formatMonth } from "~/lib/format";
+import { monthlyTotal } from "~/lib/budget-engine";
+import { formatMoney, formatMonth, monthOf, todayIso } from "~/lib/format";
 import { useLiveQuery } from "dexie-react-hooks";
 import { Amount, Chip, EmptyState, Field, IconChip, Sheet } from "~/ui";
 import { Button } from "~/ui/Button";
@@ -24,7 +25,8 @@ import { HINT, LIST, PAGE, PAGE_TITLE, ROW, ROW_SUB, ROW_TITLE } from "~/ui/reci
  * amount, done. Two places showing the same comparison in two different ways was the complexity.
  */
 export function BudgetsPage() {
-  const { t, locale } = useApp();
+  const { t, locale, baseCurrency } = useApp();
+  const toBase = useToBase(baseCurrency);
   const categories = useCategories("expense");
   const budgets = useLiveQuery(async () => db.budgets.toArray());
   const [editing, setEditing] = useState<Budget | "new" | null>(null);
@@ -44,6 +46,22 @@ export function BudgetsPage() {
         category: categories.find((c) => c.id === budget.category_id)!,
       }));
   }, [budgets, categories]);
+
+  /*
+   * What all the limits add up to this month, in the main currency. Counted per category, so an
+   * older one-month limit replaces the standing one for its month rather than adding to it.
+   */
+  const month = monthOf(todayIso());
+  const total = useMemo(
+    () =>
+      monthlyTotal(
+        rows.map((row) => row.budget),
+        categories.map((c) => c.id),
+        month,
+        toBase,
+      ),
+    [rows, categories, month, toBase],
+  );
 
   return (
     <div className={PAGE}>
@@ -83,6 +101,17 @@ export function BudgetsPage() {
               />
             </button>
           ))}
+          <div className={cn(ROW, "bg-muted/40")}>
+            <span className="min-w-0 flex-1">
+              <span className={ROW_TITLE}>{t("budgets.total")}</span>
+              <span className={ROW_SUB}>
+                {total.unconverted > 0
+                  ? t("budgets.totalMissing", { count: total.unconverted })
+                  : formatMonth(month, locale)}
+              </span>
+            </span>
+            <Amount minor={total.total} currency={baseCurrency} tone="neutral" />
+          </div>
         </div>
       )}
 
