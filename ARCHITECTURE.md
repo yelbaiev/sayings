@@ -125,10 +125,14 @@ module has no `console` call.
   when read (`ToBase` in `src/lib/budget-engine.ts`); a limit with no rate is left out rather than
   read as base. A base change converts only limits in the old
   base (`worker/reprice.ts`).
-- **A budget is a monthly limit per category, nothing more.** `src/lib/budget-engine.ts` answers two
-  questions — which limit applies (`budgetFor`) and what it is worth in base (`limitInBase`). No
+- **A budget is a monthly limit per category, nothing more.** `src/lib/budget-engine.ts` answers
+  three questions — which limit applies (`budgetFor`), what it is worth in base (`limitInBase`),
+  and what this month's limits add up to (`monthlyTotal`, one limit per category through
+  `budgetFor`, so a one-month limit replaces the standing one instead of adding to it). No
   carry-over, no pace. Spending against it is shown only in Reports; the Budgets page is the list
-  of limits. A limit in another currency is read in that currency ("€763 of €650").
+  of limits with that total above it, in base with `SecondaryAmount` beside it. A limit in another
+  currency is read in that currency ("€763 of €650"); one with no rate is left out of the total and
+  counted, so the page can say the total is incomplete.
 - **No dynamic code evaluation.** `no-eval` / `no-new-func` are errors; a test asserts the
   keypad's evaluator module contains neither.
 

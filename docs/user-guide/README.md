@@ -7,3 +7,5 @@ an installation is covered in [SELF-HOSTING.md](../../SELF-HOSTING.md).
   shortcuts.
 - [Get reminders for due payments](get-reminders-for-due-payments.md): the 08:00 notification and
   the count on the app icon.
+- [See what your budgets add up to](see-what-your-budgets-add-up-to.md): the monthly total on the
+  Budgets page, in both currencies.

@@ -8,8 +8,9 @@ reports, how much you actually spent against it.
 ## Steps
 
 1. Set a limit once: **Settings → Budgets → Set a budget**, choose the category, type the
-   **Monthly limit** and tap **Save**. The Budgets page is just the list of your limits; tap one to
-   change or delete it.
+   **Monthly limit** and tap **Save**. The Budgets page is the list of your limits with their
+   total above it (see [See what your budgets add up to](see-what-your-budgets-add-up-to.md)); tap
+   a limit to change or delete it.
    - If you've chosen a second currency in **Settings → Second currency**, buttons such as
      **UAH** and **EUR** appear above the limit. Pick **EUR** to set the limit in euros.
 2. Open **Reports → This month**. Each category with a budget shows "of ₴50 000" under what you
