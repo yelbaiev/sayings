@@ -1,6 +1,6 @@
 import type { Budget } from "@shared/schema";
 import { describe, expect, it } from "vitest";
-import { budgetFor, limitInBase, monthlyTotal } from "~/lib/budget-engine";
+import { budgetFor, limitInBase } from "~/lib/budget-engine";
 
 function budget(overrides: Partial<Budget> = {}): Budget {
   return {
@@ -48,39 +48,5 @@ describe("limitInBase", () => {
 
   it("takes the stored amount as base when no converter is given", () => {
     expect(limitInBase(budget({ amount_minor: 1_000_000 }))).toBe(1_000_000);
-  });
-});
-
-describe("monthlyTotal", () => {
-  const toBase = (minor: number, currency: string) =>
-    currency === "UAH" ? minor : currency === "EUR" ? minor * 45 : null;
-  const cats = ["cat_groceries", "cat_travel", "cat_fun"];
-
-  it("adds each category's limit in the base currency", () => {
-    const budgets = [
-      budget({ id: "a", amount_minor: 1_000_000 }),
-      budget({ id: "b", category_id: "cat_travel", currency: "EUR", amount_minor: 30_000 }),
-    ];
-    expect(monthlyTotal(budgets, cats, "2026-11", toBase)).toEqual({
-      total: 1_000_000 + 30_000 * 45,
-      unconverted: 0,
-    });
-  });
-
-  it("lets a one-month limit replace the standing one instead of adding to it", () => {
-    const budgets = [
-      budget({ id: "standing", amount_minor: 1_000_000 }),
-      budget({ id: "dec", period_month: "2026-12", amount_minor: 2_000_000 }),
-    ];
-    expect(monthlyTotal(budgets, cats, "2026-12", toBase).total).toBe(2_000_000);
-    expect(monthlyTotal(budgets, cats, "2026-11", toBase).total).toBe(1_000_000);
-  });
-
-  it("leaves out and counts limits with no rate", () => {
-    const budgets = [
-      budget({ id: "a", amount_minor: 500 }),
-      budget({ id: "b", category_id: "cat_fun", currency: "USD", amount_minor: 100 }),
-    ];
-    expect(monthlyTotal(budgets, cats, "2026-11", toBase)).toEqual({ total: 500, unconverted: 1 });
   });
 });

@@ -1,4 +1,4 @@
-import { sumMinor, type Minor } from "@shared/money";
+import type { Minor } from "@shared/money";
 import type { Budget } from "@shared/schema";
 
 /**
@@ -40,29 +40,4 @@ export function budgetFor(
     forCategory.find((b) => b.period_month === month) ??
     forCategory.find((b) => !b.period_month)
   );
-}
-
-/**
- * The sum of every category's limit for one month, in the base currency.
- *
- * Each category counts once, through `budgetFor`, so a one-off December limit replaces the standing
- * one for that month instead of being added on top of it. A limit whose currency has no rate yet is
- * left out and counted in `unconverted`, so the page can say the total is incomplete.
- */
-export function monthlyTotal(
-  budgets: Budget[],
-  categoryIds: readonly string[],
-  month: string,
-  toBase?: ToBase,
-): { total: Minor; unconverted: number } {
-  const limits: Minor[] = [];
-  let unconverted = 0;
-  for (const categoryId of new Set(categoryIds)) {
-    const budget = budgetFor(budgets, categoryId, month);
-    if (!budget) continue;
-    const inBase = limitInBase(budget, toBase);
-    if (inBase === null) unconverted += 1;
-    else limits.push(inBase);
-  }
-  return { total: sumMinor(limits), unconverted };
 }

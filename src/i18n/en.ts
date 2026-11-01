@@ -210,11 +210,6 @@ const en = {
   "budgets.empty": "No budgets set. Add one to track a category against a monthly limit.",
   "budgets.inBase": "≈ {amount} at today's rate",
   "budgets.noRate": "No rate for {currency} yet — this budget will show once one arrives.",
-  "budgets.total": "Total this month",
-  "budgets.totalMissing": {
-    one: "Leaves out {count} budget with no exchange rate yet",
-    other: "Leaves out {count} budgets with no exchange rate yet",
-  },
 
   "import.title": "Import",
   "import.dropFile": "Drop a CSV here, or choose a file",
