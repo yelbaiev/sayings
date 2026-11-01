@@ -20,6 +20,8 @@ month, in hryvnias and in euros, without adding them up yourself.
 - Under the total, the same amount in each of your other currencies at today's rate, for example
   "≈ €2 750". Both of you see the same lines, on any phone.
 - A limit set in euros is counted too, converted to hryvnias at today's rate.
+- Each limit in the list has the same "≈" line under it: a hryvnia limit shows its euro amount, a
+  euro limit its hryvnia amount.
 
 ## If it doesn't work
 

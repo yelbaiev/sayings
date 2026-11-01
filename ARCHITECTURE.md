@@ -130,12 +130,12 @@ module has no `console` call.
   and what this month's limits add up to (`monthlyTotal`, one limit per category through
   `budgetFor`, so a one-month limit replaces the standing one instead of adding to it). No
   carry-over, no pace. Spending against it is shown only in Reports; the Budgets page is the list
-  of limits with that total above it, in base and in every other household currency
-  (`enabledCurrencies`, via `useConvertAtLatest` in `src/db/useRates.ts`). The budget form offers
-  the same household currencies and shows the limit converted into the others as it is typed —
-  household-wide rather than the per-device second currency, so both partners see the same. A limit in another
-  currency is read in that currency ("€763 of €650"); one with no rate is left out of the total and
-  counted, so the page can say the total is incomplete.
+  of limits with that total above it. The total and each limit also read in every other household
+  currency (`enabledCurrencies`, via `useConvertAtLatest` in `src/db/useRates.ts`), and the budget
+  form offers the same currencies, showing the limit converted into the others as it is typed —
+  household-wide rather than the per-device second currency, so both partners see the same. In
+  Reports a limit in another currency is read in that currency ("€763 of €650"). One with no rate
+  is left out of the total and counted, so the page can say the total is incomplete.
 - **No dynamic code evaluation.** `no-eval` / `no-new-func` are errors; a test asserts the
   keypad's evaluator module contains neither.
 

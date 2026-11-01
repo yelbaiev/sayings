@@ -17,18 +17,20 @@ import { cn } from "~/lib/cn";
 import { HINT, LIST, PAGE, PAGE_TITLE, ROW, ROW_SUB, ROW_TITLE } from "~/ui/recipes";
 
 /**
- * The list of monthly limits, and nothing else.
+ * The list of monthly limits, their total, and each in the other household currencies.
  *
  * This page used to be a dashboard — a month stepper, spent/limit bars, "over by", carried-over
- * amounts, a conversion line under each foreign limit. Spending against a budget now lives in
- * Reports, beside the rest of the month's figures, so this is where limits are *set*: category,
- * amount, done. Two places showing the same comparison in two different ways was the complexity.
+ * amounts. Spending against a budget now lives in Reports, beside the rest of the month's
+ * figures, so this is where limits are *set*: category, amount, done. Two places showing the same
+ * comparison in two different ways was the complexity.
  */
 export function BudgetsPage() {
   const { t, locale, baseCurrency, enabledCurrencies } = useApp();
   const toBase = useToBase(baseCurrency);
+  // Every household currency, base first. Household-wide rather than the per-device second
+  // currency, so either partner reads the same figures on any phone.
+  const currencies = [...new Set([baseCurrency, ...enabledCurrencies])];
   const convert = useConvertAtLatest(baseCurrency);
-  const otherCurrencies = enabledCurrencies.filter((c) => c !== baseCurrency);
   const categories = useCategories("expense");
   const budgets = useLiveQuery(async () => db.budgets.toArray());
   const [editing, setEditing] = useState<Budget | "new" | null>(null);
@@ -50,9 +52,9 @@ export function BudgetsPage() {
   }, [budgets, categories]);
 
   /*
-   * What all the limits add up to this month, in the main currency, with the second currency
-   * beside it. Counted per category, so an older one-month limit replaces the standing one for its
-   * month rather than adding to it.
+   * What all the limits add up to this month, in the main currency, with the other household
+   * currencies under it. Counted per category, so an older one-month limit replaces the standing
+   * one for its month rather than adding to it.
    */
   const month = monthOf(todayIso());
   const total = useMemo(
@@ -88,18 +90,12 @@ export function BudgetsPage() {
           </span>
           <span className="text-right">
             <Amount minor={total.total} currency={baseCurrency} tone="neutral" />
-            {/* Every household currency, not the per-device second one: a total either partner
-                reads on any phone should read the same. */}
-            {otherCurrencies.map((currency) => {
-              const converted = convert(total.total, baseCurrency, currency);
-              return (
-                converted !== null && (
-                  <span key={currency} className="sensitive block text-xs text-muted-foreground">
-                    ≈ {formatMoney(converted, currency, locale)}
-                  </span>
-                )
-              );
-            })}
+            <Converted
+              minor={total.total}
+              from={baseCurrency}
+              currencies={currencies}
+              convert={convert}
+            />
           </span>
         </div>
       )}
@@ -121,15 +117,25 @@ export function BudgetsPage() {
                 {/* Older one-month limits still exist; they say which month they are for. */}
                 {budget.period_month && (
                   <span className={ROW_SUB}>
-                    {t("budgets.onlyMonth", { month: formatMonth(budget.period_month, locale) })}
+                    {t("budgets.onlyMonth", {
+                      month: formatMonth(budget.period_month, locale),
+                    })}
                   </span>
                 )}
               </span>
-              <Amount
-                minor={budget.amount_minor}
-                currency={budget.currency as Currency}
-                tone="neutral"
-              />
+              <span className="text-right">
+                <Amount
+                  minor={budget.amount_minor}
+                  currency={budget.currency as Currency}
+                  tone="neutral"
+                />
+                <Converted
+                  minor={budget.amount_minor}
+                  from={budget.currency as Currency}
+                  currencies={currencies}
+                  convert={convert}
+                />
+              </span>
             </button>
           ))}
         </div>
@@ -144,6 +150,38 @@ export function BudgetsPage() {
       )}
     </div>
   );
+}
+
+/**
+ * An amount in each of the other household currencies at today's rate, one "≈" line apiece — under
+ * a limit, so a hryvnia limit also reads in euros and a euro one in hryvnias. A currency with no
+ * rate yet is skipped rather than shown as zero.
+ */
+function Converted({
+  minor,
+  from,
+  currencies,
+  convert,
+}: {
+  minor: number;
+  from: Currency;
+  currencies: Currency[];
+  // Passed in, so a long list shares one rates query instead of opening one per row.
+  convert: (minor: number, from: Currency, to: Currency) => number | null;
+}) {
+  const { locale } = useApp();
+  return currencies
+    .filter((c) => c !== from)
+    .map((currency) => {
+      const converted = convert(minor, from, currency);
+      return (
+        converted !== null && (
+          <span key={currency} className="sensitive block text-xs text-muted-foreground">
+            ≈ {formatMoney(converted, currency, locale)}
+          </span>
+        )
+      );
+    });
 }
 
 function BudgetSheet({

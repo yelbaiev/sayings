@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 1.6.6
+
+- Added: each budget on the Budgets page also shows its amount in your other currencies at today's rate — a hryvnia limit with "≈ €" under it, a euro limit with "≈ ₴"
+
 ## Version 1.6.5
 
 - Changed: a budget can be set in any currency from Settings → Currencies you use (say hryvnias or euros), whatever this phone's second currency is. As you type the limit, it's shown converted into the others at today's rate
