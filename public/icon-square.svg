@@ -1,17 +1,10 @@
 <!-- Full-bleed variant. Used for the maskable manifest icon and the iOS touch icon,
      both of which apply their own corner mask; pre-rounding here would double-round.
-     The coins sit inside the maskable safe zone (a circle of 40% radius). -->
+     The ring sits inside the maskable safe zone (a circle of 40% radius). -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <rect width="512" height="512" fill="#0B0B0D"/>
-  <g fill="#80848A" stroke="#0B0B0D" stroke-width="8">
-    <rect x="84" y="288" width="104" height="44" rx="22"/>
-    <rect x="84" y="252" width="104" height="44" rx="22"/>
-    <rect x="204" y="288" width="104" height="44" rx="22"/>
-    <rect x="204" y="252" width="104" height="44" rx="22"/>
-    <rect x="204" y="216" width="104" height="44" rx="22"/>
-    <rect x="204" y="180" width="104" height="44" rx="22"/>
-    <rect x="324" y="288" width="104" height="44" rx="22"/>
-    <rect x="324" y="252" width="104" height="44" rx="22"/>
-    <rect x="324" y="216" width="104" height="44" rx="22"/>
+  <g fill="none" stroke-width="58" stroke-linecap="round" transform="rotate(-90 256 256)">
+    <circle cx="256" cy="256" r="136" stroke="#2FD67B" stroke-dasharray="478.53 375.99"/>
+    <circle cx="256" cy="256" r="136" stroke="#A1A1AA" stroke-dasharray="187.99 666.52" stroke-dashoffset="-572.52"/>
   </g>
 </svg>
