@@ -1,4 +1,3 @@
-import { convertMinor } from "@shared/money";
 import type { Currency } from "@shared/currency";
 import { cn } from "~/lib/cn";
 import { Button } from "~/ui/Button";
@@ -13,6 +12,7 @@ import type { Account, Category, QuickTile, Transaction } from "@shared/schema";
 import { useMemo, useState } from "react";
 import { useApp } from "~/app/AppContext";
 import { newId, put, remove } from "~/db/mutations";
+import { buildTransaction } from "~/db/transaction-row";
 import { useAccounts, useCategories, useLatestTransaction, useQuickTiles } from "~/db/queries";
 import { createPressGesture } from "~/lib/press-gesture";
 import { AmountField } from "~/features/entry/AmountField";
@@ -66,30 +66,20 @@ export function QuickTiles() {
 
     await put(
       "transactions",
-      {
+      buildTransaction({
         id,
-        created_by: me.id,
+        createdBy: me.id,
         kind: template.kind,
-        occurred_on: todayIso(),
-        account_id: template.account_id,
-        to_account_id: null,
-        category_id: template.category_id,
-        amount_minor: template.amount_minor,
+        occurredOn: todayIso(),
+        accountId: template.account_id,
+        categoryId: template.category_id,
+        amountMinor: template.amount_minor,
         currency: template.currency,
-        to_amount_minor: null,
-        to_currency: null,
-        base_amount_minor: convertMinor(template.amount_minor, fx.rate, template.currency, baseCurrency),
-        fx_rate: fx.rate,
-        fx_estimated: fx.estimated ? 1 : 0,
-        fx_source: fx.estimated ? "estimated" : "auto",
-        fx_base: baseCurrency,
+        rate: fx.rate,
+        estimated: fx.estimated,
+        baseCurrency,
         note: template.note ?? null,
-        payee: null,
-        tags: null,
-        split_parent_id: null,
-        receipt_key: null,
-        import_hash: null,
-      } as never,
+      }) as never,
       me,
     );
     haptic("confirm");

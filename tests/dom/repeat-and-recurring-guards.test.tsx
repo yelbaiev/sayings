@@ -31,11 +31,13 @@ const last = {
 } as Transaction;
 
 const put = vi.fn(async (..._args: unknown[]) => undefined);
+const putMany = vi.fn(async (..._args: unknown[]) => undefined);
 let release: () => void = () => undefined;
 
 vi.mock("~/db/mutations", () => ({
   newId: () => "new-id",
   put: (...args: unknown[]) => put(...args),
+  putMany: (...args: unknown[]) => putMany(...args),
   remove: vi.fn(),
 }));
 
@@ -78,6 +80,7 @@ describe("repeat-last", () => {
 describe("posting a recurring payment", () => {
   it("writes once however many times it is tapped", async () => {
     put.mockClear();
+    putMany.mockClear();
     const item = {
       id: "r1",
       label: "Rent",
@@ -112,7 +115,11 @@ describe("posting a recurring payment", () => {
       await first;
     });
 
-    const transactions = put.mock.calls.filter(([table]) => table === "transactions");
-    expect(transactions).toHaveLength(1);
+    // One write, and it carries both halves: the entry, and the schedule moved on. Written apart, a
+    // tab closed in between left the payment recorded and still due.
+    expect(putMany).toHaveBeenCalledTimes(1);
+    const tables = (putMany.mock.calls[0]![0] as { table: string }[]).map((entry) => entry.table);
+    expect(tables).toEqual(["transactions", "recurring"]);
+    expect(put.mock.calls.filter(([table]) => table === "transactions")).toHaveLength(0);
   });
 });

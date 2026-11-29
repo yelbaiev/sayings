@@ -1,4 +1,3 @@
-import { convertMinor } from "@shared/money";
 import type { Currency } from "@shared/currency";
 import {
   guessMapping,
@@ -22,6 +21,7 @@ import { Button } from "~/ui/Button";
 import { CARD, LIST, ROW, ROW_SUB, ROW_TITLE, SECTION_TITLE } from "~/ui/recipes";
 import { db } from "~/db/dexie";
 import { newId, putMany } from "~/db/mutations";
+import { buildTransaction } from "~/db/transaction-row";
 import { useAccounts, useCategories } from "~/db/queries";
 import { rateFor } from "~/lib/fx";
 import { formatMoney } from "~/lib/format";
@@ -175,35 +175,29 @@ export function ImportPage({ onClose }: { onClose: (toast?: ToastSpec) => void }
           : ensureCategory(row.categoryName, row.kind === "income" ? "income" : "expense");
 
       const fx = await rateFor(row.currency, row.occurredOn!, baseCurrency);
-      const base = convertMinor(row.amountMinor!, fx.rate, row.currency, baseCurrency);
 
       newRows.push({
         table: "transactions",
-        row: {
-          created_by: me.id,
+        row: buildTransaction({
           id: newId(),
+          createdBy: me.id,
           kind: row.kind,
-          occurred_on: row.occurredOn,
-          account_id: accountId,
-          to_account_id: toAccountId,
-          category_id: categoryId,
-          amount_minor: row.amountMinor,
+          occurredOn: row.occurredOn!,
+          accountId,
+          categoryId,
+          amountMinor: row.amountMinor!,
           currency: row.currency,
-          to_amount_minor: toAccountId ? row.amountMinor : null,
-          to_currency: toAccountId ? row.currency : null,
-          base_amount_minor: base,
-          fx_rate: fx.rate,
-          fx_estimated: fx.estimated ? 1 : 0,
-          fx_source: fx.estimated ? "estimated" : "auto",
-          fx_base: baseCurrency,
+          to: toAccountId
+            ? { accountId: toAccountId, amountMinor: row.amountMinor!, currency: row.currency }
+            : null,
+          rate: fx.rate,
+          estimated: fx.estimated,
+          baseCurrency,
           note: row.note,
           payee: row.payee,
-          tags: null,
-          split_parent_id: null,
-          receipt_key: null,
           // What makes a second run of the same file a no-op.
-          import_hash: row.hash,
-        },
+          importHash: row.hash,
+        }),
       });
     }
 

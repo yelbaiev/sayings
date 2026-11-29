@@ -1,11 +1,11 @@
-import { convertMinor } from "@shared/money";
 import { parseTemplate, type QuickTileTemplate } from "@shared/quick-tile";
 import type { Recurring } from "@shared/schema";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useCallback } from "react";
 import { useApp } from "~/app/AppContext";
 import { db } from "~/db/dexie";
-import { newId, put, remove } from "~/db/mutations";
+import { newId, put, putMany, remove } from "~/db/mutations";
+import { buildTransaction } from "~/db/transaction-row";
 import { rateFor } from "~/lib/fx";
 import { catchUp, dueRecurring, isMine, nextOccurrence } from "~/lib/recurring";
 import { todayIso } from "~/lib/format";
@@ -77,36 +77,35 @@ export function useRecurringActions() {
       const fx = await rateFor(template.currency, today, baseCurrency);
       const id = newId();
 
-      await put(
-        "transactions",
-        {
-          id,
-          created_by: me.id,
-          kind: template.kind,
-          occurred_on: today,
-          account_id: template.account_id,
-          to_account_id: null,
-          category_id: template.category_id,
-          amount_minor: template.amount_minor,
-          currency: template.currency,
-          to_amount_minor: null,
-          to_currency: null,
-          base_amount_minor: convertMinor(template.amount_minor, fx.rate, template.currency, baseCurrency),
-          fx_rate: fx.rate,
-          fx_estimated: fx.estimated ? 1 : 0,
-          fx_source: fx.estimated ? "estimated" : "auto",
-          fx_base: baseCurrency,
-          note: template.note ?? item.label,
-          payee: null,
-          tags: null,
-          split_parent_id: null,
-          receipt_key: null,
-          import_hash: null,
-        } as never,
+      /*
+       * The entry and the schedule's new date, in one write. As two, a tab closed between them left
+       * the payment recorded and the schedule still due — and the next open recorded it again.
+       */
+      const { next } = catchUp(item.next_on, item.cadence, item.day_of, today);
+      await putMany(
+        [
+          {
+            table: "transactions",
+            row: buildTransaction({
+              id,
+              createdBy: me.id,
+              kind: template.kind,
+              occurredOn: today,
+              accountId: template.account_id,
+              categoryId: template.category_id,
+              amountMinor: template.amount_minor,
+              currency: template.currency,
+              rate: fx.rate,
+              estimated: fx.estimated,
+              baseCurrency,
+              note: template.note ?? item.label,
+            }),
+          },
+          { table: "recurring", row: { ...item, next_on: next } },
+        ],
         me,
       );
 
-      await advance(item);
       return { transactionId: id };
     },
     [me, advance, baseCurrency],

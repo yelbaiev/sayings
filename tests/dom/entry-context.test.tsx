@@ -55,8 +55,11 @@ const ACCOUNTS = [
   account("acc_eur", "Евро", "EUR"),
 ];
 
+/** A card that has since been closed. Not on offer for new entries; still where old ones live. */
+const ARCHIVED = { ...account("acc_closed", "Закрытая", "EUR"), archived: 1 } as Account;
+
 vi.mock("~/db/queries", () => ({
-  useAccounts: () => ACCOUNTS,
+  useAccounts: (includeArchived = false) => (includeArchived ? [...ACCOUNTS, ARCHIVED] : ACCOUNTS),
   useCategories: () => [category("cat_food", "Продукты")],
   useMembers: () => [],
   useTransactions: (): Transaction[] => [],
@@ -163,5 +166,42 @@ describe("the entry sheet's starting account", () => {
       />,
     );
     expect(await screen.findByText("Евро")).toBeTruthy();
+  });
+});
+
+describe("editing an entry on an archived account", () => {
+  const onClosed = {
+    id: "tx_old",
+    household_id: "hh_default",
+    kind: "expense",
+    occurred_on: "2025-03-01",
+    account_id: "acc_closed",
+    to_account_id: null,
+    category_id: "cat_food",
+    amount_minor: 100_000,
+    currency: "EUR",
+    base_amount_minor: 4_500_000,
+    fx_rate: 45,
+    fx_estimated: 0,
+    rev: 5,
+    updated_at: 1,
+    updated_by: "m1",
+    deleted: 0,
+  } as unknown as Transaction;
+
+  it("keeps the entry on its own account", async () => {
+    /*
+     * It used to open on the first live account instead, and saving — to fix a note — moved the
+     * entry there and re-read its amount in that account's currency.
+     */
+    renderInApp(<EntrySheet editing={onClosed} onClose={() => undefined} onSaved={() => undefined} />);
+    expect(await screen.findByText("Закрытая")).toBeTruthy();
+    expect(screen.queryByText("Моно")).toBeNull();
+  });
+
+  it("does not offer that account for a new entry", async () => {
+    renderInApp(<EntrySheet onClose={() => undefined} onSaved={() => undefined} />);
+    expect(await screen.findByText("Моно")).toBeTruthy();
+    expect(screen.queryByText("Закрытая")).toBeNull();
   });
 });

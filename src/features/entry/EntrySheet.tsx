@@ -3,10 +3,11 @@ import { type Currency } from "@shared/currency";
 import type { TxKind } from "@shared/money";
 import { serialiseTemplate, type QuickTileTemplate } from "@shared/quick-tile";
 import type { Transaction } from "@shared/schema";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "~/app/AppContext";
 import { getDevicePrefs, setDevicePrefs, type DevicePrefs } from "~/db/dexie";
 import { newId, put, putMany, remove } from "~/db/mutations";
+import { buildTransaction } from "~/db/transaction-row";
 import { useAccounts, useCategories, useMembers, useTransactions } from "~/db/queries";
 import {
   EMPTY_EXPRESSION,
@@ -71,7 +72,23 @@ export function EntrySheet({
   onSaved: (toast?: ToastSpec) => void;
 }) {
   const { t, me, locale, baseCurrency } = useApp();
-  const accounts = useAccounts();
+  const liveAccounts = useAccounts();
+  const everyAccount = useAccounts(true);
+  /*
+   * The accounts on offer, plus the ones this entry is already on if they have since been archived.
+   *
+   * The list used to be live accounts only, with "not found" falling back to the first of them. So
+   * opening an old entry on a closed card to fix its note, and saving, moved it to another account
+   * and re-read its amount in that account's currency — a thousand hryvnias became a thousand euros.
+   */
+  const accounts = useMemo(() => {
+    if (!editing) return liveAccounts;
+    const kept = everyAccount.filter(
+      (a) =>
+        a.archived !== 0 && (a.id === editing.account_id || a.id === editing.to_account_id),
+    );
+    return kept.length ? [...liveAccounts, ...kept] : liveAccounts;
+  }, [liveAccounts, everyAccount, editing]);
   const allCategories = useCategories();
   const members = useMembers();
   const transactions = useTransactions();
@@ -168,7 +185,12 @@ export function EntrySheet({
   );
 
   const accountId = accountOverride ?? predictedAccountId;
-  const account = accounts.find((a) => a.id === accountId) ?? accounts[0];
+  /*
+   * A new entry starts on the first account when nothing better is known. An existing one never
+   * does: if its account cannot be found — deleted, or not loaded yet — there is no account, the
+   * form asks for one, and Save stays off until it has it.
+   */
+  const account = accounts.find((a) => a.id === accountId) ?? (editing ? undefined : accounts[0]);
   // Never the source itself. The "to" picker already leaves the source out, but the source can be
   // changed afterwards; a transfer from an account to itself fails the server's schema and, being
   // in the outbox, blocked every sync after it. Read as unchosen, it asks for a destination instead.
@@ -378,124 +400,121 @@ export function EntrySheet({
    * category and would need special-casing otherwise — and the lines sum to the original by
    * construction, since SplitSheet refuses to confirm until the remainder is zero.
    */
+  /** One save at a time. A second tap while the first is being written made a second entry. */
+  const saving = useRef(false);
+
   async function handleSplitSave(lines: { categoryId: string; amountMinor: number }[]) {
-    if (!account) return;
+    if (!account || saving.current) return;
+    saving.current = true;
 
-    // The rate on screen, typed correction included — the same rule handleSave follows below.
-    const resolved = resolvedRate ?? (await rateFor(currency, occurredOn, baseCurrency));
-    const rate = manualRate ?? resolved.rate;
-    const estimated = manualRate === null && resolved.estimated;
-    const parentId = editing?.split_parent_id ?? newId();
+    try {
+      // The rate on screen, typed correction included — the same rule handleSave follows below.
+      const resolved = resolvedRate ?? (await rateFor(currency, occurredOn, baseCurrency));
+      const parentId = editing?.split_parent_id ?? newId();
 
-    await putMany(
-      lines.map((line) => ({
+      const rows: { table: "transactions"; row: Record<string, unknown> }[] = lines.map((line) => ({
         table: "transactions" as const,
-        row: {
+        row: buildTransaction({
           id: newId(),
-          // Inside the row: putMany writes only `row`, and beside it this was silently dropped, so
-          // splitting the other person's entry re-attributed every line to whoever split it.
-          created_by: editing ? (editing.created_by ?? editing.updated_by ?? null) : me.id,
+          // Splitting the other person's entry must not re-attribute every line to whoever split it.
+          createdBy: editing ? (editing.created_by ?? editing.updated_by ?? null) : me.id,
           kind,
-          occurred_on: occurredOn,
-          account_id: account.id,
-          to_account_id: null,
-          category_id: line.categoryId,
-          amount_minor: line.amountMinor,
+          occurredOn,
+          accountId: account.id,
+          categoryId: line.categoryId,
+          amountMinor: line.amountMinor,
           currency,
-          to_amount_minor: null,
-          to_currency: null,
-          base_amount_minor: convertMinor(line.amountMinor, rate, currency, baseCurrency),
-          fx_rate: rate,
-          fx_estimated: estimated ? 1 : 0,
-          fx_source: manualRate !== null ? "manual" : estimated ? "estimated" : "auto",
-          fx_base: baseCurrency,
+          rate: manualRate ?? resolved.rate,
+          estimated: resolved.estimated,
+          manual: manualRate !== null,
+          baseCurrency,
           note: note.trim() || null,
-          payee: null,
-          tags: null,
-          split_parent_id: parentId,
+          splitParentId: parentId,
           // The same photo on every line. A split is one receipt spread across categories, so each
           // row points at the one object rather than the receipt belonging to whichever line
           // happened to be first.
-          receipt_key: receiptKey,
-          import_hash: null,
-        },
-      })),
-      me,
-    );
+          receiptKey,
+        }),
+      }));
 
-    // Replaces the single transaction being edited, if any.
-    if (editing) await remove("transactions", editing.id, me);
-    haptic("confirm");
+      /*
+       * The lines and the removal of the entry they replace, in one write. As two, a tab closed
+       * between them left both — the original and its split — and every total counted it twice.
+       */
+      if (editing) rows.push({ table: "transactions", row: { ...editing, deleted: 1 } });
 
-    setSplitting(false);
-    onSaved();
+      await putMany(rows, me);
+      haptic("confirm");
+
+      setSplitting(false);
+      onSaved();
+    } finally {
+      saving.current = false;
+    }
   }
 
   async function handleSave() {
-    if (!canSave || !account) return;
+    if (!canSave || !account || saving.current) return;
+    saving.current = true;
 
-    /*
-     * The rate already on screen, not a fresh lookup.
-     *
-     * Re-fetching here would discard a correction the person just typed — and would do it silently,
-     * because the saved amount would still look plausible. The fallback is only for the case where the
-     * effect has not resolved yet, which the sheet's own state machine makes nearly impossible.
-     */
-    const resolved = resolvedRate ?? (await rateFor(currency, occurredOn, baseCurrency));
-    const rate = manualRate ?? resolved.rate;
-    const estimated = manualRate === null && resolved.estimated;
-    const id = editing?.id ?? newId();
-
-    const row: Record<string, unknown> = {
-      id,
-      kind,
-      occurred_on: occurredOn,
-      account_id: account.id,
-      to_account_id: needsDestination ? toAccount!.id : null,
-      category_id: needsDestination ? null : categoryId,
-      amount_minor: amountMinor,
-      currency,
-      to_amount_minor: needsDestination ? (crossCurrency ? (toAmountMinor ?? 0) : amountMinor) : null,
-      to_currency: needsDestination ? toAccount!.currency : null,
-      base_amount_minor: convertMinor(amountMinor, rate, currency, baseCurrency),
-      fx_rate: rate,
-      fx_estimated: estimated ? 1 : 0,
+    try {
       /*
-       * Recorded so the nightly reconcile knows what it may touch. A hand-entered rate is the fact for
-       * this household — the bank's own figure — and re-pricing it from a reference rate overnight
-       * would replace a deliberate correction with an approximation, silently.
+       * The rate already on screen, not a fresh lookup.
+       *
+       * Re-fetching here would discard a correction the person just typed — and would do it silently,
+       * because the saved amount would still look plausible. The fallback is only for the case where
+       * the effect has not resolved yet, which the sheet's own state machine makes nearly impossible.
        */
-      fx_source: manualRate !== null ? "manual" : estimated ? "estimated" : "auto",
-      // What base_amount_minor is in. Without it the server filled in its column default (hryvnia)
-      // whatever the base actually was, and a later base change then skipped the row as done.
-      fx_base: baseCurrency,
-      note: note.trim() || null,
-      payee: editing?.payee ?? null,
-      tags: null,
-      split_parent_id: editing?.split_parent_id ?? null,
-      receipt_key: receiptKey,
-      import_hash: editing?.import_hash ?? null,
-      // Preserved through edits, stamped fresh on creation. The fallback to updated_by covers a
-      // row edited before its mirror learnt the new column.
-      created_by: editing ? (editing.created_by ?? editing.updated_by ?? null) : me.id,
-    };
+      const resolved = resolvedRate ?? (await rateFor(currency, occurredOn, baseCurrency));
 
-    await put("transactions", row as never, me);
-    haptic("confirm");
-
-    // Remember the pairing for next time. Device-local: it is a habit of this phone's owner.
-    // Not recorded for excluded accounts — backfilling history must not retrain the predictions
-    // used for everyday entry.
-    if (categoryId && account.exclude_from_totals === 0) {
-      const prefs = await getDevicePrefs();
-      await setDevicePrefs({
-        lastAccountByCategory: { ...prefs.lastAccountByCategory, [categoryId]: account.id },
+      const row = buildTransaction({
+        id: editing?.id ?? newId(),
+        // Preserved through edits, stamped fresh on creation. The fallback to updated_by covers a
+        // row edited before its mirror learnt the new column.
+        createdBy: editing ? (editing.created_by ?? editing.updated_by ?? null) : me.id,
+        kind,
+        occurredOn,
+        accountId: account.id,
+        categoryId,
+        amountMinor,
+        currency,
+        to: needsDestination
+          ? {
+              accountId: toAccount!.id,
+              amountMinor: crossCurrency ? (toAmountMinor ?? 0) : amountMinor,
+              currency: toAccount!.currency,
+            }
+          : null,
+        rate: manualRate ?? resolved.rate,
+        estimated: resolved.estimated,
+        manual: manualRate !== null,
+        baseCurrency,
+        note: note.trim() || null,
+        payee: editing?.payee ?? null,
+        splitParentId: editing?.split_parent_id ?? null,
+        receiptKey,
+        importHash: editing?.import_hash ?? null,
       });
-    }
 
-    // The sheet closing and the row appearing in the list are the confirmation; the undo cloud
-    // retired once deletion got its own hold-to-confirm safeguard.
-    onSaved();
+      await put("transactions", row as never, me);
+      haptic("confirm");
+
+      // Remember the pairing for next time. Device-local: it is a habit of this phone's owner.
+      // Not recorded for excluded accounts — backfilling history must not retrain the predictions
+      // used for everyday entry.
+      if (categoryId && account.exclude_from_totals === 0) {
+        const prefs = await getDevicePrefs();
+        await setDevicePrefs({
+          lastAccountByCategory: { ...prefs.lastAccountByCategory, [categoryId]: account.id },
+        });
+      }
+
+      // The sheet closing and the row appearing in the list are the confirmation; the undo cloud
+      // retired once deletion got its own hold-to-confirm safeguard.
+      onSaved();
+    } finally {
+      saving.current = false;
+    }
   }
 
   const today = todayIso();
