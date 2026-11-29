@@ -25,6 +25,21 @@ const ru: Dictionary = {
   },
   "sync.justNow": "только что",
   "sync.lastSynced": "{time}",
+  "sync.signIn": "Войдите снова",
+  "sync.failing": "Нет синхронизации",
+  "sync.rejected": {
+    one: "{count} не сохранено",
+    few: "{count} не сохранено",
+    many: "{count} не сохранено",
+    other: "{count} не сохранено",
+  },
+  "sync.replaced": {
+    one: "{count} правка заменена более новой",
+    few: "{count} правки заменены более новыми",
+    many: "{count} правок заменено более новыми",
+    other: "{count} правок заменено более новыми",
+  },
+  "sync.replacedDismiss": "Закрыть",
 
   "kind.expense": "Расход",
   "kind.income": "Доход",
@@ -362,6 +377,15 @@ const ru: Dictionary = {
   "settings.storageUsed": "{size} сохранено на этом устройстве",
   "settings.resync": "Синхронизировать заново",
   "settings.resyncHint": "Перестроит копию на этом устройстве с сервера. Ничего не потеряется.",
+  "settings.rejected": {
+    one: "{count} запись сервер не принял",
+    few: "{count} записи сервер не принял",
+    many: "{count} записей сервер не принял",
+    other: "{count} записей сервер не принял",
+  },
+  "settings.rejectedHint":
+    "Сохранено только на этом телефоне. Откройте и сохраните каждую ещё раз или отправьте как есть.",
+  "settings.rejectedRetry": "Отправить ещё раз",
   "settings.hardReload": "Перезагрузить приложение",
   "settings.hardReloadHint": "Когда обновление вышло, но не появилось. Данные не затрагиваются.",
   "install.banner": "Добавьте на главный экран — приложение на весь экран",

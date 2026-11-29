@@ -75,8 +75,21 @@ type AppEnv = {
 
 const api = new Hono<AppEnv>().basePath("/api");
 
+/*
+ * Every failure answers in JSON. Hono's default for an uncaught error is a plain-text 500, and the
+ * client reads "not our JSON" as a sign that something other than this Worker replied. The message
+ * is logged; the caller gets a fixed string, never the error's own text.
+ */
+api.onError((error, c) => {
+  console.error("Unhandled:", error.message);
+  return c.json({ error: "Something went wrong on the server. Try again." }, 500);
+});
+api.notFound((c) => c.json({ error: "not found" }, 404));
+
 /**
- * The only unauthenticated route, and it must stay above the middleware below to be one.
+ * Unauthenticated, and it must stay above the middleware below to be so. The others that are — the
+ * reauth redirect and the `/auth/*` ceremonies — are each marked where they are registered; every
+ * route below the second `api.use("*")` requires a member.
  *
  * It exists so a freshly deployed installation can tell the difference between "broken" and "not
  * finished yet". Cloudflare Access cannot be configured by a deploy — not by the Deploy to
@@ -87,23 +100,6 @@ const api = new Hono<AppEnv>().basePath("/api");
  * Reports booleans only. No configuration values, no version of anything internal, nothing that
  * would be worth knowing to an unauthenticated caller.
  */
-/**
- * The installed version, and the newest one upstream if the nightly check has found it.
- *
- * Authenticated, unlike /api/health: this is for the Settings screen, and an unauthenticated caller
- * has no business learning which version an installation runs — that is the kind of detail that
- * makes targeting easy and helps nobody else.
- */
-api.get("/version", async (c) => {
-  const latest = await storedRelease(c.env.DB);
-  return c.json({
-    current: __APP_VERSION__,
-    latest,
-    updateAvailable: latest ? isNewer(latest.tag, __APP_VERSION__) : false,
-    checkEnabled: isUpdateCheckEnabled(c.env.UPDATE_CHECK),
-  });
-});
-
 api.get("/health", async (c) => {
   const schema = await checkSchema(c.env.DB, __EXPECTED_MIGRATION__);
   return c.json({
@@ -283,6 +279,27 @@ api.use("*", async (c, next) => {
     throw error;
   }
   return next();
+});
+
+/**
+ * The installed version, and the newest one upstream if the nightly check has found it.
+ *
+ * Authenticated, unlike /api/health: this is for the Settings screen, and an unauthenticated caller
+ * has no business learning which version an installation runs — that is the kind of detail that
+ * makes targeting easy and helps nobody else.
+ *
+ * Registered below the auth wall, which is what makes that true. It once sat above it, with this
+ * same comment, and answered anyone: in Hono a handler registered before a middleware never passes
+ * through it. tests/worker/routes.test.ts pins the order.
+ */
+api.get("/version", async (c) => {
+  const latest = await storedRelease(c.env.DB);
+  return c.json({
+    current: __APP_VERSION__,
+    latest,
+    updateAvailable: latest ? isNewer(latest.tag, __APP_VERSION__) : false,
+    checkEnabled: isUpdateCheckEnabled(c.env.UPDATE_CHECK),
+  });
 });
 
 /** The owner mints one-time invite links from Settings. */

@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { currentRev } from "../../worker/db";
-import { SyncError, dumpHousehold, handleSync } from "../../worker/sync";
+import { dumpHousehold, handleSync } from "../../worker/sync";
 import { accountRow, otherMember, resetHousehold, testMember, txRow } from "./helpers";
 
 // Migrations run once in tests/worker/setup.ts; each test then starts from the freshly
@@ -30,6 +30,15 @@ describe("seed migration", () => {
     expect(results.map((r) => r.name)).toEqual(["Groceries", "Travel", "Home", "Transport"]);
   });
 });
+
+/** The row is refused, named in `rejected`, and nothing reaches the table. */
+async function expectRefused(changes: { table: "transactions"; row: Record<string, unknown> }[]) {
+  const response = await push(changes);
+  expect(response.rejected).toHaveLength(1);
+  expect(response.rejected![0]!.id).toBe(String(changes[0]!.row.id));
+  const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM transactions`).first<{ n: number }>();
+  expect(count!.n).toBe(0);
+}
 
 describe("push", () => {
   it("assigns a server rev and returns the row back to its author", async () => {
@@ -88,44 +97,32 @@ describe("push", () => {
   });
 
   it("rejects a transfer with no destination account", async () => {
-    await expect(
-      push([{ table: "transactions", row: txRow({ kind: "transfer", category_id: null }) }]),
-    ).rejects.toBeInstanceOf(SyncError);
+    await expectRefused([{ table: "transactions", row: txRow({ kind: "transfer", category_id: null }) }]);
   });
 
   it("rejects a transfer into the account it leaves", async () => {
-    await expect(
-      push([
+    await expectRefused([
         {
           table: "transactions",
           row: txRow({ kind: "transfer", category_id: null, to_account_id: "acc_mono" }),
         },
-      ]),
-    ).rejects.toBeInstanceOf(SyncError);
+      ]);
   });
 
   it("rejects an expense with no category", async () => {
-    await expect(
-      push([{ table: "transactions", row: txRow({ category_id: null }) }]),
-    ).rejects.toBeInstanceOf(SyncError);
+    await expectRefused([{ table: "transactions", row: txRow({ category_id: null }) }]);
   });
 
   it("rejects a negative amount — magnitudes only, direction comes from kind", async () => {
-    await expect(
-      push([{ table: "transactions", row: txRow({ amount_minor: -500 }) }]),
-    ).rejects.toBeInstanceOf(SyncError);
+    await expectRefused([{ table: "transactions", row: txRow({ amount_minor: -500 }) }]);
   });
 
   it("rejects a non-integer amount, so a float can never reach the ledger", async () => {
-    await expect(
-      push([{ table: "transactions", row: txRow({ amount_minor: 1240.5 }) }]),
-    ).rejects.toBeInstanceOf(SyncError);
+    await expectRefused([{ table: "transactions", row: txRow({ amount_minor: 1240.5 }) }]);
   });
 
   it("rejects an unparseable date", async () => {
-    await expect(
-      push([{ table: "transactions", row: txRow({ occurred_on: "05.08.2026" }) }]),
-    ).rejects.toBeInstanceOf(SyncError);
+    await expectRefused([{ table: "transactions", row: txRow({ occurred_on: "05.08.2026" }) }]);
   });
 });
 

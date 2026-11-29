@@ -240,6 +240,33 @@ describe("idempotency", () => {
     expect(isImportable(again.rows[0]!)).toBe(false);
   });
 
+  it("gives two identical rows in one file different hashes", () => {
+    /*
+     * Two bus tickets, same day, same amount. Under one hash the server stored the first and
+     * refused the second — and, before refused rows were handled, that stopped the phone syncing.
+     */
+    const twice = [
+      "Date,Amount,Account,Category",
+      "05.08.2026,-8.00,Mono,Transport",
+      "05.08.2026,-8.00,Mono,Transport",
+    ].join("\n");
+    const parsed = parseFile(twice, { defaultCurrency: "UAH" });
+    expect(parsed.rows[0]!.hash).not.toBe(parsed.rows[1]!.hash);
+    expect(parsed.counts.ready).toBe(2);
+
+    // The first keeps the hash a single such row always had, so older imports are still recognised.
+    const once = parseFile(twice.split("\n").slice(0, 2).join("\n"), { defaultCurrency: "UAH" });
+    expect(parsed.rows[0]!.hash).toBe(once.rows[0]!.hash);
+
+    // And importing the same file again still imports nothing.
+    const again = parseFile(twice, {
+      defaultCurrency: "UAH",
+      existingHashes: new Set(parsed.rows.map((row) => row.hash)),
+    });
+    expect(again.counts.duplicates).toBe(2);
+    expect(again.counts.ready).toBe(0);
+  });
+
   it("gives different content different hashes", () => {
     expect(hashRow(["2026-08-05", 100])).not.toBe(hashRow(["2026-08-05", 101]));
     expect(hashRow(["a", "b"])).not.toBe(hashRow(["b", "a"]));

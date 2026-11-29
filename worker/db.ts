@@ -286,6 +286,17 @@ export function bumpRevStatement(db: D1Database): D1PreparedStatement {
 /** SQL for "the rev just allocated in this batch". Takes one bound parameter: the household id. */
 export const REV_IN_BATCH = `(SELECT rev FROM household_seq WHERE household_id = ?)`;
 
+/**
+ * `updated_at` for a row the *server* rewrites — a nightly rate correction, a base change.
+ *
+ * One millisecond on, not the current time. Last-write-wins compares this column, and stamping it
+ * with now made the server's bookkeeping the newest edit: a correction someone typed offline the
+ * evening before, and synced the morning after, was older than the 00:30 job and was discarded, and
+ * the phone's copy overwritten with the row it had just fixed. One on is enough to beat a replay of
+ * the exact row the job read, which is the only thing it must beat; any real edit made since wins.
+ */
+export const SERVER_EDIT = `updated_at + 1`;
+
 export async function currentRev(db: D1Database): Promise<number> {
   const row = await db
     .prepare(`SELECT rev FROM household_seq WHERE household_id = ?`)
@@ -304,7 +315,18 @@ export function upsertStatement(
   db: D1Database,
   table: SyncedTable,
   row: Record<string, unknown>,
-  { revInBatch = false }: { revInBatch?: boolean } = {},
+  {
+    revInBatch = false,
+    unlessOlder = false,
+  }: {
+    revInBatch?: boolean;
+    /**
+     * Leave a stored row alone when it is newer than this one. The sync path reads the stored
+     * `updated_at` first to report a conflict, but that read and this write are separate round
+     * trips; without the condition two pushes of one row landing together could store the older.
+     */
+    unlessOlder?: boolean;
+  } = {},
 ): D1PreparedStatement {
   assertKnownTable(table);
   const columns = TABLE_COLUMNS[table].filter((c) => (revInBatch && c === "rev" ? true : c in row));
@@ -317,7 +339,9 @@ export function upsertStatement(
   return db
     .prepare(
       `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${placeholders})
-       ON CONFLICT(id) DO UPDATE SET ${assignments}`,
+       ON CONFLICT(id) DO UPDATE SET ${assignments}${
+         unlessOlder ? ` WHERE excluded.updated_at >= ${table}.updated_at` : ""
+       }`,
     )
     .bind(
       ...columns.map((c) => (revInBatch && c === "rev" ? HOUSEHOLD_ID : (row[c] ?? null))),
@@ -357,16 +381,18 @@ export async function changesSince(
   table: SyncedTable,
   since: number,
   limit: number,
+  /** Nothing above this rev. The sync pull passes the head it read before the first table. */
+  through: number = Number.MAX_SAFE_INTEGER,
 ): Promise<Record<string, unknown>[]> {
   assertKnownTable(table);
   const { results } = await db
     .prepare(
       `SELECT * FROM ${table}
-        WHERE household_id = ? AND rev > ?
+        WHERE household_id = ? AND rev > ? AND rev <= ?
         ORDER BY rev ASC
         LIMIT ?`,
     )
-    .bind(HOUSEHOLD_ID, since, limit)
+    .bind(HOUSEHOLD_ID, since, through, limit)
     .all<Record<string, unknown>>();
   return results;
 }

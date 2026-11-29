@@ -30,6 +30,12 @@ export interface OutboxEntry {
   /** Full row state, not a delta — which is what makes a replayed push idempotent. */
   row: Record<string, unknown>;
   queuedAt: number;
+  /**
+   * Why the server refused this row, once it has. A refused entry stays here — it is the only copy
+   * of what was typed — but is no longer sent, so it cannot hold up the entries behind it. Editing
+   * the row again replaces it with a fresh entry. Not indexed, so no schema version change.
+   */
+  rejected?: string;
 }
 
 /** Single-row table holding this device's sync state. */

@@ -1,7 +1,7 @@
 import { convertMinor } from "@shared/money";
 import { isCurrency, type Currency } from "@shared/currency";
 import { HOUSEHOLD_ID } from "@shared/schema";
-import { bumpRevStatement, householdCurrencies, REV_IN_BATCH } from "./db";
+import { bumpRevStatement, householdCurrencies, REV_IN_BATCH, SERVER_EDIT } from "./db";
 
 /**
  * Changing the household's reporting currency.
@@ -191,20 +191,19 @@ async function repriceBudgets(
   const pending = await pendingBudgets(db, oldBase, newBase);
   if (pending.length === 0) return 0;
 
-  const now = Date.now();
   await db.batch([
     bumpRevStatement(db),
     ...pending.map((row) =>
       db
         .prepare(
-          `UPDATE budgets SET amount_minor = ?, currency = ?, rev = ${REV_IN_BATCH}, updated_at = ?
+          `UPDATE budgets SET amount_minor = ?, currency = ?, rev = ${REV_IN_BATCH},
+                  updated_at = ${SERVER_EDIT}
             WHERE id = ?`,
         )
         .bind(
           convertMinor(row.amount_minor, row.rate, row.currency, newBase),
           newBase,
           HOUSEHOLD_ID,
-          now,
           row.id,
         ),
     ),
@@ -259,8 +258,6 @@ async function repriceTransactions(
 
   if (results.length === 0) return 0;
 
-  const now = Date.now();
-
   const statements = results.map((row) => {
     const rate = rateFor(row, oldBase, newBase);
     const baseAmount = convertMinor(row.amount_minor, rate, row.currency as Currency, newBase);
@@ -269,7 +266,7 @@ async function repriceTransactions(
       .prepare(
         `UPDATE transactions
             SET base_amount_minor = ?, fx_rate = ?, fx_base = ?, fx_estimated = ?,
-                rev = ${REV_IN_BATCH}, updated_at = ?
+                rev = ${REV_IN_BATCH}, updated_at = ${SERVER_EDIT}
           WHERE id = ?`,
       )
       .bind(
@@ -278,7 +275,6 @@ async function repriceTransactions(
         newBase,
         rate === 1 && row.currency !== newBase ? 1 : 0,
         HOUSEHOLD_ID,
-        now,
         row.id,
       );
   });
@@ -289,7 +285,7 @@ async function repriceTransactions(
 }
 
 /** The rate to use for one row, in the new base. Exported shape kept narrow deliberately. */
-function rateFor(
+export function rateFor(
   row: {
     currency: string;
     fx_rate: number;

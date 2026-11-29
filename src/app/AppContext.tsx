@@ -3,6 +3,8 @@ import type { Member } from "@shared/schema";
 import { useLiveQuery } from "dexie-react-hooks";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { db, getDevicePrefs, setDevicePrefs, type DevicePrefs } from "~/db/dexie";
+import { subscribeToSync } from "~/db/sync-client";
+import { cacheMe, readCachedMe } from "~/lib/me-cache";
 import { translate, type MessageKey, type Vars } from "~/i18n";
 
 /**
@@ -88,6 +90,51 @@ export function AppProvider({ me, children }: { me: Me; children: React.ReactNod
     const base: Currency = isCurrency(me.base_currency) ? me.base_currency : "UAH";
     return { base, enabled: parseEnabledCurrencies(me.enabled_currencies, base) };
   });
+
+  /*
+   * The profile can change under a mounted provider: the app boots from a saved copy and `/api/me`
+   * corrects it a moment later. Without this the first answer would stick for the whole session.
+   */
+  const profileKey = `${me.base_currency}|${me.enabled_currencies.join(",")}`;
+  const [seenProfile, setSeenProfile] = useState(profileKey);
+  if (seenProfile !== profileKey) {
+    // Adjusted during render rather than in an effect, so no frame is drawn in the old currency.
+    setSeenProfile(profileKey);
+    const base: Currency = isCurrency(me.base_currency) ? me.base_currency : "UAH";
+    setCurrenciesState({ base, enabled: parseEnabledCurrencies(me.enabled_currencies, base) });
+  }
+
+  /*
+   * And it can change on the server while this tab stays open — the other person switches the base
+   * currency. The rate pull reports the base its rates are in; when that stops matching, this
+   * device follows, so nothing here is priced in a currency the household no longer reports in.
+   */
+  useEffect(
+    () =>
+      subscribeToSync((snapshot) => {
+        const next = snapshot.serverBase;
+        if (!next || !isCurrency(next)) return;
+        setCurrenciesState((current) =>
+          current.base === next
+            ? current
+            : { base: next, enabled: parseEnabledCurrencies(current.enabled, next) },
+        );
+      }),
+    [],
+  );
+
+  // The saved profile follows too, so an offline cold start opens in the currency the app last knew.
+  useEffect(() => {
+    const cached = readCachedMe();
+    if (!cached || cached.id !== me.id) return;
+    if (
+      cached.base_currency === currencies.base &&
+      cached.enabled_currencies.join(",") === currencies.enabled.join(",")
+    ) {
+      return;
+    }
+    cacheMe({ ...cached, base_currency: currencies.base, enabled_currencies: currencies.enabled });
+  }, [currencies, me.id]);
 
   const saveCurrencies = useCallback(async (base: Currency, enabled: Currency[]) => {
     const { setCurrencies } = await import("~/lib/api");

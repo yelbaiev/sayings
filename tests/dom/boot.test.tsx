@@ -1,6 +1,6 @@
 import { screen } from "@testing-library/react";
 import { render } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Me } from "~/lib/api";
 
 /**
@@ -121,5 +121,58 @@ describe("the app boots", () => {
     getHealth.mockResolvedValueOnce({ ok: false, configured: true });
     render(<App />);
     expect(await screen.findByText("boom")).toBeTruthy();
+  });
+});
+
+describe("the app opens without the network", () => {
+  /*
+   * A plain in-memory store. Under this Node the `localStorage` global is Node's own, which is
+   * undefined without a backing file, and it shadows jsdom's.
+   */
+  beforeEach(() => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+      clear: () => store.clear(),
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("saves the profile on a successful boot", async () => {
+    render(<App />);
+    await vi.waitFor(() => {
+      expect(JSON.parse(localStorage.getItem("sayings:me") ?? "null")?.id).toBe("m1");
+    });
+  });
+
+  it("opens from the saved profile when /api/me cannot be reached", async () => {
+    /*
+     * The cold start in a basement shop: iOS evicted the app, there is no signal, and the ledger is
+     * sitting in IndexedDB. It used to show "Failed to fetch" and a Retry button in front of it.
+     */
+    localStorage.setItem("sayings:me", JSON.stringify(me));
+    getMe.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const { container } = render(<App />);
+    await vi.waitFor(() => expect(getMe).toHaveBeenCalled());
+    expect(screen.queryByText("Failed to fetch")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(container.textContent?.trim().length ?? 0).toBeGreaterThan(0);
+  });
+
+  it("still reports the failure on a device that has never booted", async () => {
+    getMe.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<App />);
+    expect(await screen.findByText("Failed to fetch")).toBeTruthy();
+  });
+
+  it("drops the saved profile when the server says this browser is not signed in", async () => {
+    const { ApiError } = await import("~/lib/api");
+    localStorage.setItem("sayings:me", JSON.stringify(me));
+    getMe.mockRejectedValueOnce(new ApiError("no auth", 401, "login"));
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(localStorage.getItem("sayings:me")).toBeNull();
   });
 });

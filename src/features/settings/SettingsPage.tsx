@@ -2,7 +2,7 @@ import { SUPPORTED_LOCALES, type Currency, type Locale } from "@shared/currency"
 import { useEffect, useState } from "react";
 import { useApp } from "~/app/AppContext";
 import { Link, useRouter } from "~/app/router";
-import { resetLocalMirror, setDevicePrefs } from "~/db/dexie";
+import { setDevicePrefs, type OutboxEntry } from "~/db/dexie";
 import {
   disableReminders,
   enableReminders,
@@ -13,11 +13,17 @@ import {
 } from "~/lib/notifications";
 import { put } from "~/db/mutations";
 import { useAccounts, useMembers, useTransactionCount } from "~/db/queries";
-import { requestSync } from "~/db/sync-client";
+import {
+  listRejected,
+  resyncFromScratch,
+  retryRejected,
+  subscribeToSync,
+} from "~/db/sync-client";
 import { LOCALE_LABELS } from "~/i18n";
 import { exportEverything } from "~/features/settings/export";
 import { authLogout, createInviteLink, getVersion, type VersionInfo } from "~/lib/api";
 import { hardReload } from "~/lib/hard-reload";
+import { clearCachedMe } from "~/lib/me-cache";
 import { formatBytes, formatDate, formatRelativeTime } from "~/lib/format";
 import { Avatar, Field, FieldGroup, Segmented, Toast, type ToastSpec } from "~/ui";
 import { BaseChangeSheet } from "./BaseChangeSheet";
@@ -57,6 +63,16 @@ export function SettingsPage() {
   /** Latches: the page is about to be replaced, so it never needs resetting. */
   const [reloading, setReloading] = useState(false);
   const [toast, setToast] = useState<ToastSpec | null>(null);
+  /** Entries the server refused. Re-read whenever the count changes. */
+  const [refused, setRefused] = useState<OutboxEntry[]>([]);
+  useEffect(() => {
+    let count = -1;
+    return subscribeToSync((snapshot) => {
+      if (snapshot.rejected === count) return;
+      count = snapshot.rejected;
+      void listRejected().then(setRefused);
+    });
+  }, []);
   /*
    * Held locally so the chips respond to a tap immediately. The setting lives on the server and is
    * not in the local mirror, so there is no live query to re-render from — and waiting for a round
@@ -413,13 +429,32 @@ export function SettingsPage() {
           )}
         </div>
 
+        {refused.length > 0 && (
+          <div className="mt-3 rounded-lg border border-border p-3">
+            <p className="font-medium">{t("settings.rejected", { count: refused.length })}</p>
+            <p className={HINT}>{t("settings.rejectedHint")}</p>
+            {/* The server's own words: which field, never its value. Not translated — it is for
+                whoever is asked to look at this, and it has to match what the server logged. */}
+            <ul className="mt-2 flex flex-col gap-1 text-xs text-muted-foreground">
+              {refused.slice(0, 5).map((entry) => (
+                <li key={entry.seq} className="break-words">
+                  {entry.table}: {entry.rejected}
+                </li>
+              ))}
+            </ul>
+            <Button block layoutClassName="mt-3" onClick={() => void retryRejected()}>
+              {t("settings.rejectedRetry")}
+            </Button>
+          </div>
+        )}
+
         <Button
           block
           layoutClassName="mt-3"
           onClick={() => {
             // Safe by construction: the server is authoritative and the outbox is kept,
-            // so nothing unsent is discarded.
-            void resetLocalMirror().then(() => requestSync());
+            // so nothing unsent is discarded. Waits for any request in the air first.
+            void resyncFromScratch();
           }}
         >
           {t("settings.resync")}
@@ -460,7 +495,11 @@ export function SettingsPage() {
           onClick={() => {
             // Access-fronted sessions ignore this (the JWT re-admits immediately); passkey
             // sessions land on the login screen, which is the point.
-            void authLogout().finally(() => window.location.replace("/"));
+            void authLogout().finally(() => {
+              // Otherwise the next load would open straight back into the app from the saved profile.
+              clearCachedMe();
+              window.location.replace("/");
+            });
           }}
         >
           {t("settings.logout")}

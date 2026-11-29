@@ -25,6 +25,14 @@ const en = {
   "sync.pending": { one: "{count} pending", other: "{count} pending" },
   "sync.justNow": "just now",
   "sync.lastSynced": "{time}",
+  "sync.signIn": "Sign in again",
+  "sync.failing": "Can’t sync",
+  "sync.rejected": { one: "{count} not saved", other: "{count} not saved" },
+  "sync.replaced": {
+    one: "{count} edit replaced by a newer one",
+    other: "{count} edits replaced by newer ones",
+  },
+  "sync.replacedDismiss": "Dismiss",
 
   "kind.expense": "Expense",
   "kind.income": "Income",
@@ -339,6 +347,13 @@ const en = {
   "settings.storageUsed": "{size} stored on this device",
   "settings.resync": "Re-sync from scratch",
   "settings.resyncHint": "Rebuilds this device's copy from the server. Nothing is lost.",
+  "settings.rejected": {
+    one: "{count} entry the server refused",
+    other: "{count} entries the server refused",
+  },
+  "settings.rejectedHint":
+    "Saved on this phone only. Open and save each one again, or send them as they are.",
+  "settings.rejectedRetry": "Send again",
   "settings.hardReload": "Reload the app",
   "settings.hardReloadHint": "When an update has shipped but isn’t showing. Your data is untouched.",
   "install.banner": "Add to Home Screen for a full-height app",

@@ -29,9 +29,25 @@ import {
   getMe,
 } from "~/lib/api";
 import { finishHardReload } from "~/lib/hard-reload";
+import { cacheMe, clearCachedMe, readCachedMe } from "~/lib/me-cache";
+
+/** The server stores a locale; fall back to the browser's preference before the row is ever edited. */
+function withLocale(profile: Awaited<ReturnType<typeof getMe>>): Me {
+  return { ...profile, locale: isLocale(profile.locale) ? profile.locale : detectLocale() };
+}
+
+/** Read once, before the first render, so a returning user never sees the blank frame. */
+function initialMe(): Me | null {
+  const cached = readCachedMe();
+  return cached ? withLocale(cached) : null;
+}
 
 export default function App() {
-  const [me, setMe] = useState<Me | null>(null);
+  /*
+   * Starts from the profile the last successful boot saved. The ledger is on the device, so the app
+   * must open without the network; `/api/me` then confirms or corrects this in the background.
+   */
+  const [me, setMe] = useState<Me | null>(initialMe);
   const [error, setError] = useState<string | null>(null);
   /** Which sign-in door to show, when the API says we are not in. */
   const [authState, setAuthState] = useState<
@@ -56,14 +72,10 @@ export default function App() {
 
   useEffect(() => {
     getMe()
-      .then((profile) =>
-        setMe({
-          ...profile,
-          // The server stores a locale; fall back to the browser's preference on first load,
-          // before the member row has ever been edited.
-          locale: isLocale(profile.locale) ? profile.locale : detectLocale(),
-        }),
-      )
+      .then((profile) => {
+        cacheMe(profile);
+        setMe(withLocale(profile));
+      })
       .catch((cause: Error) => {
         // A reauth navigation is already in flight — showing an error would flash on the way out.
         if (cause instanceof ReauthRequiredError) return;
@@ -77,11 +89,22 @@ export default function App() {
          * The server says which door fits: a fresh deployment gets claimed, a claimed one gets the
          * passkey login. This replaced the old Zero Trust setup screen — Access is optional
          * hardening now, so "Access not configured" is no longer an error state at all.
+         *
+         * It also means the saved profile is no longer this browser's to use.
          */
         if (cause instanceof ApiError && cause.authState) {
+          clearCachedMe();
           setAuthState(cause.authState);
           return;
         }
+
+        /*
+         * Anything else — no network, a server error — is not a reason to lock someone out of data
+         * that is already on the phone. With a saved profile the app is open and stays open; entries
+         * queue in the outbox and the sync pill says what is going on. Only a device that has never
+         * booted has nothing to show but the error.
+         */
+        if (readCachedMe()) return;
         setError(cause.message);
       });
   }, []);
@@ -132,7 +155,13 @@ export default function App() {
   return (
     <AppProvider me={me}>
       {me.needs_currency_setup && !setupDone ? (
-        <CurrencySetup onDone={() => setSetupDone(true)} />
+        <CurrencySetup
+          onDone={() => {
+            const cached = readCachedMe();
+            if (cached) cacheMe({ ...cached, needs_currency_setup: false });
+            setSetupDone(true);
+          }}
+        />
       ) : (
         <RouterProvider>
           <Shell>

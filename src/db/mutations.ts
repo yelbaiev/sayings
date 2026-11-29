@@ -33,6 +33,23 @@ function stamp<T extends SyncedRow>(row: Writable<T>, author: Author): Record<st
 }
 
 /**
+ * Drops whatever is already queued for a row, including an entry the server refused: the write that
+ * follows carries the whole row and supersedes it.
+ *
+ * Looked up through the `rowId` index. `where({ table, rowId })` reads as an indexed lookup but is
+ * not one — there is no compound index, so Dexie walks every pending entry for the table and
+ * filters. During an import that made queueing each row cost as much as the queue was long.
+ */
+async function replacePending(table: SyncedTable, rowId: string): Promise<void> {
+  const pending = await db.outbox
+    .where("rowId")
+    .equals(rowId)
+    .filter((entry) => entry.table === table)
+    .primaryKeys();
+  if (pending.length) await db.outbox.bulkDelete(pending);
+}
+
+/**
  * Writes a row locally and queues it for the server.
  *
  * The outbox entry is keyed by (table, rowId) — editing the same row twice before a sync
@@ -51,8 +68,7 @@ export async function put<T extends SyncedRow>(
   await db.transaction("rw", [db[table], db.outbox], async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- one generic table write
     await (db[table] as any).put(stamped);
-    const pending = await db.outbox.where({ table, rowId }).first();
-    if (pending?.seq !== undefined) await db.outbox.delete(pending.seq);
+    await replacePending(table, rowId);
     await db.outbox.add({ table, rowId, row: stamped, queuedAt: Date.now() });
   });
 
@@ -76,8 +92,7 @@ export async function putMany(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- one generic table write
       await (db[table] as any).put(row);
       const rowId = row.id as string;
-      const pending = await db.outbox.where({ table, rowId }).first();
-      if (pending?.seq !== undefined) await db.outbox.delete(pending.seq);
+      await replacePending(table, rowId);
       await db.outbox.add({ table, rowId, row, queuedAt: Date.now() });
     }
   });

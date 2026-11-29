@@ -247,6 +247,14 @@ export interface SyncResponse {
   /** Rows where the client's version lost the last-write-wins comparison. The client must
    *  overwrite its local copy with these rather than retrying. */
   conflicts: { table: SyncedTable; row: Record<string, unknown> }[];
+  /**
+   * Rows the server could not store, each with why. Everything else in the same push was applied.
+   *
+   * A refused row used to fail the whole request, and since the client resends its outbox from the
+   * head, one bad row stopped that device syncing in both directions for good. The client parks
+   * these instead of resending them. Optional: a server older than the client does not send it.
+   */
+  rejected?: { table: SyncedTable; id: string; error: string; /** Position in the pushed `changes`. */ index: number }[];
   /** True when the delta was truncated and the client should sync again immediately. */
   more: boolean;
 }

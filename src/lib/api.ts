@@ -97,10 +97,18 @@ export async function apiFetch<T>(
     requestReauth();
   }
 
-  // A same-origin login or interstitial page: 200, but HTML rather than our JSON.
+  /*
+   * Not our JSON. What that means depends on the status.
+   *
+   * A 200 that is HTML is a same-origin login or interstitial page: the session is gone. An *error*
+   * that is not JSON is only an error — a Cloudflare 5xx page, a Worker that threw before it could
+   * answer. Treating those as an expired session navigated the page away mid-entry and lost the form
+   * for what was a passing fault, so they are reported like any other failure and the caller retries.
+   */
   const contentType = response.headers.get("content-type") ?? "";
   if (!contentType.includes("application/json")) {
-    requestReauth();
+    if (response.ok) requestReauth();
+    throw new ApiError(`Request failed with ${response.status}`, response.status);
   }
 
   const body = (await response.json()) as T & { error?: string };

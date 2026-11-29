@@ -28,6 +28,21 @@ const uk: Dictionary = {
   },
   "sync.justNow": "щойно",
   "sync.lastSynced": "{time}",
+  "sync.signIn": "Увійдіть знову",
+  "sync.failing": "Немає синхронізації",
+  "sync.rejected": {
+    one: "{count} не збережено",
+    few: "{count} не збережено",
+    many: "{count} не збережено",
+    other: "{count} не збережено",
+  },
+  "sync.replaced": {
+    one: "{count} зміну замінено новішою",
+    few: "{count} зміни замінено новішими",
+    many: "{count} змін замінено новішими",
+    other: "{count} змін замінено новішими",
+  },
+  "sync.replacedDismiss": "Закрити",
 
   "kind.expense": "Витрата",
   "kind.income": "Дохід",
@@ -365,6 +380,15 @@ const uk: Dictionary = {
   "settings.storageUsed": "{size} збережено на цьому пристрої",
   "settings.resync": "Синхронізувати заново",
   "settings.resyncHint": "Перебудує копію на цьому пристрої з сервера. Нічого не втратиться.",
+  "settings.rejected": {
+    one: "{count} запис сервер не прийняв",
+    few: "{count} записи сервер не прийняв",
+    many: "{count} записів сервер не прийняв",
+    other: "{count} записів сервер не прийняв",
+  },
+  "settings.rejectedHint":
+    "Збережено лише на цьому телефоні. Відкрийте й збережіть кожен ще раз або надішліть як є.",
+  "settings.rejectedRetry": "Надіслати ще раз",
   "settings.hardReload": "Перезавантажити застосунок",
   "settings.hardReloadHint": "Коли оновлення вийшло, але не з’явилося. Дані не змінюються.",
   "install.banner": "Додайте на головний екран — застосунок на весь екран",

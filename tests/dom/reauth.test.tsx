@@ -73,4 +73,40 @@ describe("reauth", () => {
       ReauthRequiredError,
     );
   });
+
+  it("treats a non-JSON error as an error, not as an expired session", async () => {
+    /*
+     * A Cloudflare 5xx page or a Worker that threw. Reading that as "session gone" navigated the
+     * page away in the middle of an entry, and a second one in the same tab showed "Sign in again"
+     * to someone who was signed in.
+     */
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          type: "basic",
+          ok: false,
+          status: 502,
+          headers: new Headers({ "content-type": "text/html" }),
+        }),
+      ),
+    );
+    await expect(apiFetch("/api/sync")).rejects.toMatchObject({ name: "ApiError", status: 502 });
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("still treats a 200 that is HTML as a login page", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          type: "basic",
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "text/html" }),
+        }),
+      ),
+    );
+    await expect(apiFetch("/api/me")).rejects.toBeInstanceOf(ReauthRequiredError);
+  });
 });

@@ -1,7 +1,7 @@
 import { convertMinor } from "@shared/money";
 import { CURRENCIES, SOURCE_PIVOT, type Currency, type RateSource } from "@shared/currency";
 import { HOUSEHOLD_ID } from "@shared/schema";
-import { bumpRevStatement, householdCurrencies, REV_IN_BATCH } from "../db";
+import { bumpRevStatement, householdCurrencies, REV_IN_BATCH, SERVER_EDIT } from "../db";
 import { ecb } from "./ecb";
 import { nbu } from "./nbu";
 import { crossRate, sourceFor } from "./resolve";
@@ -312,14 +312,13 @@ export async function reconcileEstimatedRates(db: D1Database): Promise<number> {
   if (fixable.length === 0) return 0;
 
   /*
-   * A fresh rev, in the same batch as the rows it labels, and a new updated_at.
+   * A fresh rev, in the same batch as the rows it labels, and `updated_at` moved on by one.
    *
    * This used to rewrite the price fields and leave both alone. Clients pull "everything above my
    * cursor", so a corrected row at its old rev was a correction no phone ever received: the server
    * held the real figure while every device kept showing the estimate — and the next edit on a
-   * phone pushed the estimate straight back over it.
+   * phone pushed the estimate straight back over it. See SERVER_EDIT for why it is +1 and not now.
    */
-  const now = Date.now();
   await db.batch([
     bumpRevStatement(db),
     ...fixable.map((row) => {
@@ -328,10 +327,10 @@ export async function reconcileEstimatedRates(db: D1Database): Promise<number> {
         .prepare(
           `UPDATE transactions
               SET base_amount_minor = ?, fx_rate = ?, fx_estimated = 0, fx_source = 'auto',
-                  rev = ${REV_IN_BATCH}, updated_at = ?
+                  rev = ${REV_IN_BATCH}, updated_at = ${SERVER_EDIT}
             WHERE id = ?`,
         )
-        .bind(baseAmount, row.resolved_rate, HOUSEHOLD_ID, now, row.id);
+        .bind(baseAmount, row.resolved_rate, HOUSEHOLD_ID, row.id);
     }),
   ]);
 
