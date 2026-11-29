@@ -33,8 +33,8 @@ const buildConstants = {
  *             is connected — and deliberately not gestures or layout. jsdom has no pointer capture
  *             and no layout engine, so a test of either would pass while the bug was present. Those
  *             two gaps are covered elsewhere: gesture decisions live in pure state machines
- *             (src/lib/press-gesture.ts, swipe-gesture.ts) and appearance is checked in the
- *             gallery at /design.
+ *             (src/lib/press-gesture.ts, swipe-gesture.ts) and appearance is checked by eye
+ *             in the running app.
  *  - `worker` runs inside workerd against a real local D1, so the sync tests exercise actual
  *             SQLite semantics rather than a mock that agrees with whatever the code does.
  */

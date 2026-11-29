@@ -1,7 +1,7 @@
 # Hosting SAYings yourself
 
 You will end up with a Worker on your own Cloudflare account, a D1 database only you can read, an
-R2 bucket holding nightly backups, and sign-in restricted to the email addresses you name. Running
+R2 bucket holding nightly backups, and sign-in by passkey for the people you invite. Running
 cost is $0 on the free tiers for a household of two, or $5/month on Workers Paid if you plan to
 import years of history in one go (see [Importing a lot of history](#importing-a-lot-of-history)).
 
@@ -28,15 +28,15 @@ npx wrangler login
 
 npx wrangler d1 create sayings          # copy the database_id into wrangler.jsonc
 npx wrangler r2 bucket create sayings-files
-npm run deploy                          # migrates, builds, deploys
+npm run deploy                          # checks, builds, migrates, deploys
 ```
 
 When `wrangler r2 bucket create` offers to add a binding called `sayings_files`, decline —
 `wrangler.jsonc` already binds the bucket as `FILES`, which is what the code uses.
 </details>
 
-**Open the URL now.** You will get a setup screen, not the app. That is correct: there is no
-authentication yet, and the app will not pretend otherwise.
+**Open the URL now.** You will get a "Claim this installation" screen, not the app. That is
+correct: nobody owns it yet.
 
 ## 2. Claim it
 
@@ -58,11 +58,17 @@ the credentials and re-claim:
 
 ```sh
 npx wrangler d1 execute DB --remote --command \
-  "DELETE FROM credentials; DELETE FROM auth_sessions; DELETE FROM members"
+  "DELETE FROM credentials; DELETE FROM auth_sessions; DELETE FROM auth_challenges; DELETE FROM push_subscriptions; DELETE FROM invites; DELETE FROM members"
 ```
 
-Your transactions are untouched — members and logins are separate from the ledger. Re-claim, and
-attribution initials for old entries will show the previous member colours until re-created.
+In that order: the first five tables point at `members`, and the database refuses to remove a member
+that anything still points at. Your transactions are untouched — members and logins are separate
+from the ledger. Re-claim, and attribution initials for old entries will show the previous member
+colours until re-created.
+
+**Lost one phone?** On any device still signed in as that person: Settings → If something's wrong →
+**Sign out on all devices**. Every device then asks for its passkey again, and the lost one cannot
+answer.
 
 ### Optional hardening: Cloudflare Access
 
@@ -74,12 +80,15 @@ you want the app invisible to the internet entirely; unnecessary otherwise.
 ## 3. Check it
 
 ```sh
-# Must be a refusal, not a 200. The API must never answer an unauthenticated request.
+# Public on purpose: 200, with booleans and migration numbers and nothing else.
 curl -i https://<your-worker>.workers.dev/api/health
+
+# Must be a refusal (401 or 403), not a 200. Nothing with data in it answers without a sign-in.
+curl -i https://<your-worker>.workers.dev/api/me
 ```
 
-Then open the app in a private window: Access should ask for a code, and after signing in the app
-loads. Add it to your phone's home screen — on iOS this matters more than it looks, because Safari
+Then open the app in a private window: it should ask for your passkey (or, with Access in front,
+for Access first), and after signing in the app loads. Add it to your phone's home screen — on iOS this matters more than it looks, because Safari
 evicts IndexedDB for sites that are not installed. Nothing is lost if it happens (the server is
 authoritative) but you would pay for a full re-sync.
 
@@ -100,13 +109,18 @@ The nightly cron (00:30 UTC) refreshes FX rates, re-prices anything saved offlin
 snapshots the household to R2, and checks for a new release. To avoid waiting a day:
 
 ```sh
-# Backfill exchange rates. Needs an authenticated browser session, so run it from the app's
-# Settings → Data, or curl it with your Access cookie.
-curl -X POST https://<your-worker>.workers.dev/api/fx/backfill
+# All three need a signed-in session, so send your session cookie: copy the value of
+# __Host-sayings_session from the browser's developer tools after signing in.
+COOKIE='__Host-sayings_session=<value>'
+
+# Backfill exchange rates for a range of dates. Both dates are required.
+curl -X POST -H "Cookie: $COOKIE" -H "Content-Type: application/json" \
+  -d '{"from":"2021-01-01","to":"2026-11-29"}' \
+  https://<your-worker>.workers.dev/api/fx/backfill
 
 # Force the first backup and confirm it landed.
-curl -X POST https://<your-worker>.workers.dev/api/backups/run
-curl https://<your-worker>.workers.dev/api/backups/latest
+curl -X POST -H "Cookie: $COOKIE" https://<your-worker>.workers.dev/api/backups/run
+curl -H "Cookie: $COOKIE" https://<your-worker>.workers.dev/api/backups/latest
 ```
 
 Settings shows the last successful backup date. Given why this project exists, that is arguably the
@@ -116,19 +130,24 @@ most important string in the app.
 
 ## Keeping your configuration out of a public fork
 
-If you forked this repository, your fork is probably public too — and your `wrangler.jsonc` now holds
-your Access team domain, your audience tag and your database id. None of those are credentials, but
-together they tell anyone exactly where to point a convincing sign-in page.
+If you forked this repository, your fork is probably public too — and a filled-in `wrangler.jsonc`
+holds your database id, your Worker's hostname and, if you use Access, your team domain and audience
+tag. None of those are credentials, but together they tell anyone exactly where to point a
+convincing sign-in page.
+
+Keep them in **`wrangler.local.jsonc`** instead: a copy of `wrangler.jsonc` with your real values,
+in the same folder. It is gitignored, and every script here (`npm run deploy`, `db:backup`,
+`db:migrate`, `db:restore`) uses it when it exists and falls back to `wrangler.jsonc` when it does
+not. The tracked `wrangler.jsonc` stays the blank template. (The Deploy to Cloudflare button writes
+ids into `wrangler.jsonc` in your copy; if that copy is public, move them.)
+
+`npm install` points git at `scripts/hooks`, whose pre-push hook refuses to push those values — in
+the files being pushed and in any commit on the way to them, because a value added in one commit and
+removed in the next stays readable by commit hash. To switch it on without installing:
 
 ```sh
 git config core.hooksPath scripts/hooks
 ```
-
-That installs a pre-push hook which refuses to push those values. Do it before your first push, not
-after: a branch pushed once stays readable by commit hash even after the branch is deleted.
-
-The arrangement it supports: keep your real config on a local branch, do development on `main`, and
-merge `main` into that branch to deploy. Never the other direction.
 
 ## Updating
 
@@ -149,23 +168,31 @@ does the rest.
 
 ### Why this is safe from any version to any version
 
-`npm run deploy` runs three things in this order, and the order is the whole point:
+`npm run deploy` runs these in this order, and the order is the whole point:
 
 ```
-npm run db:backup   →  npm run db:migrate  →  build + deploy
+verify + build + check the bundle   →   npm run db:backup   →   npm run db:migrate   →   deploy
 ```
 
-1. **A snapshot first.** `db:backup` exports the entire database to a timestamped `.sql` file and
+0. **Everything that can fail on your machine, first.** Lint, typecheck, the tests, the build and a
+   check that the bundle really is this version all run before the database is touched. A build
+   error used to arrive after the migration, leaving the new schema under the old code.
+1. **A snapshot next.** `db:backup` exports the entire database to a timestamped `.sql` file and
    uploads it to R2 before anything is altered. You do not have to remember to do this.
 2. **Then migrations, in sequence.** D1 records every applied migration in a `d1_migrations` table
    and applies only the missing ones, in order. Jumping from v1 straight to v5 therefore runs
    `0002, 0003, 0004, 0005` one after another — the same path a deployment that upgraded every time
    would have taken. Migrations here are forward-only and additive by rule
-   (`docs/decisions/0004-forward-only-migrations.md`), and CI proves on every commit that the whole
-   sequence applies cleanly to an empty database.
+   (`docs/decisions/0004-forward-only-migrations.md`), and the test suite — run by the first step
+   above — applies the whole sequence to an empty database every time.
 3. **Then the code.** If you somehow deploy code without applying migrations, the Worker notices
    that the database is behind and returns a clear error naming the command to run, instead of
-   failing on whichever query first touches a column that does not exist.
+   failing on whichever query first touches a column that does not exist. It checks again on every
+   request until the database has caught up, so running the command is enough — no redeploy.
+
+The newest thirty dumps are kept, on disk and in R2; older ones are removed as new ones are written.
+If you deployed with the button, check which command your Workers Builds configuration runs: a bare
+`wrangler deploy` skips all of the above, and `npm run deploy` is the one to set.
 
 ### If an update goes wrong
 
@@ -174,13 +201,19 @@ npm run db:restore -- backups/pre-deploy-<timestamp>.sql
 ```
 
 `db:backup` leaves the dump in `backups/` on the machine that ran the deploy, and also uploads it to
-`r2://<your-bucket>/backups/pre-deploy/`. If the deploy ran in CI, only the R2 copy survives — fetch
-it from the dashboard or with `wrangler r2 object get`.
+`r2://<your-bucket>/backups/pre-deploy/`. If the deploy ran somewhere else, only the R2 copy
+survives — fetch it from the dashboard or with `wrangler r2 object get`.
 
-Restore accepts either a `.sql` dump from `db:backup` or one of the nightly JSON snapshots. Then
-check out the previous tag and deploy it. The restore path is exercised in CI
-(`tests/worker/backup.test.ts`) by wiping a database, restoring it, and confirming the reports
-reproduce the original figures — an untested backup is not a backup.
+Restore accepts either a `.sql` dump from `db:backup` or one of the nightly JSON snapshots. A dump
+replaces every table it contains — it is dropped and rebuilt from the dump — and, like a JSON
+restore, gives every row a fresh sync number so phones re-read it. A dump also carries the schema
+it was taken with: check out the previous tag and deploy it, or, to stay on the current version,
+run `npm run db:migrate` after restoring.
+
+Both paths are covered by `tests/worker/backup.test.ts`: the JSON path by wiping a database,
+restoring it and confirming the reports reproduce the original figures; the dump path by applying a
+wrapped dump over tables that already exist. What no test can cover is `wrangler` itself applying
+the file to your remote database — try a restore with `--local` once before you need it.
 
 ### What a nightly snapshot brings back
 
@@ -239,6 +272,6 @@ on; day-to-day use is nowhere near these numbers.
 
 ## Getting your data out
 
-Settings → Data → **Export everything** downloads one JSON bundle plus a CSV per table, generated
+Settings → Your data → **Export everything** downloads one JSON bundle plus a CSV per table, generated
 entirely on your device from the local mirror. It works offline, and it works even if the Worker is
 gone. That is deliberate: the exit is not a feature you have to ask anyone to enable.

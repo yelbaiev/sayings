@@ -67,7 +67,8 @@ console.log(`${existing ? "Updated" : "Created"} "${result.name}" (${result.id})
 for (const domain of result.self_hosted_domains ?? []) console.log(`  ${domain}`);
 
 // Check: the icon must now come back as an image, and the API must still refuse.
+// /api/me, not /api/health: health is public by design and answers 200 either way.
 const icon = await fetch(`https://${hostname}/apple-touch-icon.png`, { redirect: "manual" });
-const api = await fetch(`https://${hostname}/api/health`, { redirect: "manual" });
+const api = await fetch(`https://${hostname}/api/me`, { redirect: "manual" });
 console.log(`icon: ${icon.status} ${icon.headers.get("content-type")}`);
 console.log(`api:  ${api.status} (must not be 200)`);

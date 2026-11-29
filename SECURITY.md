@@ -17,17 +17,19 @@ worth reporting are ones that would affect **every** installation:
 
 **In scope**
 
-- Anything that lets an unauthenticated request read or write data. The Worker verifies the Access
-  JWT's signature, issuer and audience on every `/api/*` route (`worker/auth.ts`); a way around that
-  is the most serious class of bug here.
+- Anything that lets an unauthenticated request read or write data. Every `/api/*` route except
+  `/api/health`, `/api/reauth` and the `/api/auth/*` passkey ceremonies requires a passkey session
+  (`worker/passkeys.ts`) or, where Access is in front, a JWT whose signature, issuer and audience
+  the Worker verifies itself (`worker/auth.ts`). A way around that is the most serious class of bug
+  here. `tests/worker/routes.test.ts` checks the wall route by route.
 - A way for one household member to read or alter data outside their household. Every query is
   scoped by `household_id`.
 - Anything that causes silent data loss or corruption: money arithmetic, the sync merge, a migration
   that destroys rows.
 - Secrets or personal data leaking into logs, error responses, or the client bundle.
-- A default that leaves a fresh deployment open. The setup screen exists because Cloudflare Access
-  cannot be configured by a deploy, and a finance app that serves itself without authentication is a
-  vulnerability regardless of whose fault the configuration is.
+- A default that leaves a fresh deployment open. An unclaimed installation serves only the claim
+  screen, and a claimed one refuses claiming for good; a way to claim an installation that already
+  has members is in scope.
 
 **Not in scope**
 
@@ -52,11 +54,15 @@ Worth stating plainly, because "it's open source" invites the wrong conclusion:
 - **This repository contains no credentials.** `TEAM_DOMAIN` and `POLICY_AUD` are public identifiers
   by design. `.dev.vars` is gitignored and has never been committed.
 - **Your data is never in the repository.** It is in your D1 database and on your devices.
-- **The Access policy is the whole membership list.** Anyone it lets through gets a member row on
-  first sign-in, with no cap on how many — so the policy is not a first line of defence with the app
-  as a second, it is the only line. See the warning in SELF-HOSTING.md about using an `Emails`
-  selector rather than a domain match.
+- **Membership is by invite.** The owner creates a one-time link, valid 48 hours, and the person
+  who opens it creates their own passkey. A link works once.
+- **If you add Access, its policy is a second membership list.** Anyone it lets through gets a
+  member row on first sign-in, with no cap on how many. Use an `Emails` selector naming people, not
+  a domain match.
+- **A lost phone can be signed out.** Settings → If something's wrong → Sign out on all devices
+  ends every session that member has. Sessions otherwise last about six months.
 
-The residual risk in a public project like this is not the code being read — it is **phishing the
-people whose addresses are in your Access policy**. Turning on 2FA for those accounts does more for
-your finances than any change to this codebase will.
+What the app cannot do for you: there is no rate limit in the Worker itself. The public routes
+write one small row per login attempt, which a nightly job clears; on a free-tier account a
+determined flood could still use up the day's database writes. A Cloudflare rate-limiting rule on
+`/api/auth/*`, or Access in front, closes that.

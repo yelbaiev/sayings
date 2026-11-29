@@ -1,6 +1,6 @@
 # 0001 — Use Cloudflare Access instead of building authentication
 
-**Status**: accepted
+**Status**: superseded by [0008](0008-passkeys-first.md) — Access is now optional hardening, not the only door
 **Date**: 2026-08-05
 
 ## Context

@@ -65,9 +65,10 @@ server involved.
 
 ## Install it
 
-See **[SELF-HOSTING.md](SELF-HOSTING.md)**. The short version: press the button above, then add a
-Cloudflare Access policy with the email addresses allowed in. The app refuses to serve itself
-until you do — an unauthenticated finance app is worse than no app.
+See **[SELF-HOSTING.md](SELF-HOSTING.md)**. The short version: press the button above, open the
+URL, and claim the installation with a passkey — that makes you its owner. Do it straight away:
+until it is claimed, the first visitor can. Cloudflare Access in front of the Worker is optional
+extra hardening, not a requirement.
 
 ## Develop
 
@@ -81,11 +82,16 @@ npm run dev                 # http://localhost:5173
 npm run verify   # lint + typecheck (4 tsconfigs) + tests — run before every commit
 npm run build    # client -> dist/client, worker -> dist/
 npm run preview  # runs the built output in the real workerd runtime
-npm run deploy   # backup + migrate + build + deploy
+npm run deploy   # verify + build + check the bundle, then backup + migrate + deploy
 ```
 
-`npm run deploy` takes a database snapshot and applies migrations before deploying. That order is
-the point — see [SELF-HOSTING.md](SELF-HOSTING.md#updating).
+`npm run deploy` does everything that can fail on your machine first, then takes a database
+snapshot and applies migrations before deploying. That order is the point — see
+[SELF-HOSTING.md](SELF-HOSTING.md#updating).
+
+`npm install` also points git at `scripts/hooks`, whose pre-push hook refuses to push an
+installation's own identifiers. There is no CI: `npm run verify` on your machine, and again as the
+first step of `npm run deploy`, is what runs the tests.
 
 ## Configuration
 
@@ -100,11 +106,19 @@ reminder keys (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`), which
 `wrangler secret put` without displaying the private key. Without them everything works except the
 reminder notification. See [SELF-HOSTING.md](SELF-HOSTING.md#reminders-optional).
 
-The Worker **fails closed**: if `POLICY_AUD` is unset or still holds the `CHANGEME` placeholder,
-every `/api/*` route refuses the request rather than silently accepting an unverified one.
-Verifying the JWT is mandatory — Access adds the `Cf-Access-Jwt-Assertion` header, but a client
-can set any header it likes, so the signature, issuer, and audience are all checked
-(`worker/auth.ts`).
+Both are only needed if you put Cloudflare Access in front. Sign-in is a passkey session by
+default (`worker/passkeys.ts`); an Access JWT is accepted as a second way in when these are set.
+
+Access verification **fails closed**: if `POLICY_AUD` is unset or still holds the `CHANGEME`
+placeholder, no Access JWT is accepted at all — the Worker never treats an unverifiable token as a
+sign-in, and a request with neither a session nor a valid JWT is refused. When Access is in use,
+verifying the JWT is mandatory: Access adds the `Cf-Access-Jwt-Assertion` header, but a client can
+set any header it likes, so the signature, issuer, and audience are all checked (`worker/auth.ts`).
+
+Four kinds of route answer without a sign-in, by design: `/api/health` (booleans and migration
+numbers, so a new installation can tell "not set up" from "broken"), `/api/reauth` (a same-origin
+redirect), and the `/api/auth/*` passkey ceremonies. Everything else requires a member, and
+`tests/worker/routes.test.ts` pins that.
 
 ### Gotchas worth knowing
 
@@ -121,21 +135,22 @@ can set any header it likes, so the signature, issuer, and audience are all chec
 
 ## Known audit findings
 
-`npm audit` reports findings that all trace to a single root: `undici@7.28.0`, which `miniflare`
-pins exactly, reached via `@cloudflare/vite-plugin` and `wrangler`. That is the local development
-emulator's HTTP client — it is not in the deployed Worker bundle, which contains only Hono, jose,
-and the app code. A patched `undici` exists (7.29.0) but forcing it past miniflare's hard pin
-risks breaking local dev for no production benefit, so it is left alone. Recheck when Cloudflare
-bumps miniflare.
+`npm audit --omit=dev` — what ships — is clean as of 1.6.7. The deployed Worker bundle contains
+Hono, jose, `@simplewebauthn/server`, zod and the app code.
+
+Plain `npm audit` still reports findings in the development toolchain (`miniflare` and
+`@cloudflare/vitest-pool-workers` pin older versions of `undici` and zod). Those are the local
+emulator and the test runner; none of it is in the deployed bundle. The offered fix is a breaking
+downgrade of the test pool, so it is left alone. Recheck when Cloudflare bumps them.
 
 ## Layout
 
 ```
-worker/      Worker: routing, Access verification, sync, FX, files, backup
+worker/      Worker: routing, passkeys and Access verification, sync, FX, files, backup
 shared/      Imported by BOTH client and worker — schema, money, currency
 src/         React client (local-first; reads only from IndexedDB)
 migrations/  D1 schema — forward-only, see docs/decisions/
-tests/       unit/ (pure engines) worker/ (real D1 + R2) fixtures/ (synthetic)
+tests/       unit/ (pure engines) dom/ (components in jsdom) worker/ (real D1 + R2) fixtures/ (synthetic)
 docs/        decisions/ (ADRs), plans/ (phased plans), user-guide/ (how-to pages)
 ```
 
@@ -150,7 +165,8 @@ Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md). Contributing:
 
 - **Money is always integer minor units.** Never a float. All sign logic lives in
   `shared/money.ts` — `amount_minor` is a positive magnitude and the sign is derived from `kind`.
-  A lint rule keeps arithmetic on amounts out of the rest of the codebase.
+  A test (`tests/unit/no-raw-conversion.test.ts`) keeps currency conversion out of the rest of
+  the codebase.
 - **Migrations are forward-only and additive.** Never rename or drop a column in place; every
   migration must apply cleanly to a database created by `0001`. This is what makes upgrading from
   any old version safe.
