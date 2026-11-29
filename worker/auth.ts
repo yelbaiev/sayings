@@ -115,10 +115,19 @@ export async function verifyAccess(
  *
  * `to` arrives in a query string anyone can write, so an unchecked redirect would turn this
  * installation's hostname into a link to anywhere. Only a plain path is accepted — not `//host`
- * (protocol-relative) and not `/\host`, which browsers read the same way.
+ * (protocol-relative), not anything with a backslash, which browsers read as a slash, and not
+ * anything with a control character: URL parsing drops tabs and newlines, so `/<tab>/host` passed a
+ * check for a leading `//` and still resolved to another site. The last line is the same question
+ * asked the way a browser asks it, in case there is a fourth spelling.
  */
 export function safeReturnPath(to: string | undefined): string {
-  if (!to || !to.startsWith("/") || to.startsWith("//") || to.startsWith("/\\"))
+  if (!to || !to.startsWith("/") || to.startsWith("//")) return "/";
+  // eslint-disable-next-line no-control-regex -- control characters are exactly what is refused
+  if (/[\u0000-\u001f\u007f\\]/.test(to)) return "/";
+  try {
+    if (new URL(to, "https://self.invalid").origin !== "https://self.invalid") return "/";
+  } catch {
     return "/";
+  }
   return to;
 }

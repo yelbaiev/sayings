@@ -320,6 +320,10 @@ export const authInviteVerify = (payload: {
 
 export const authLogout = () => post<{ ok: boolean }>("/api/auth/logout", {});
 
+/** Ends every session this member has, on every device. For a lost phone. */
+export const authLogoutEverywhere = () =>
+  post<{ ok: boolean; ended: number }>("/api/auth/logout-all", {});
+
 export const createInviteLink = () =>
   post<{ token: string; path: string; expiresInHours: number }>(
     "/api/invites",

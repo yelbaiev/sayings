@@ -330,6 +330,8 @@ const uk: Dictionary = {
   "settings.inviteReady": "Посилання готове — діє {hours} год",
   "settings.inviteFailed": "Не вдалося створити запрошення. Потрібне з’єднання.",
   "settings.logout": "Вийти на цьому пристрої",
+  "settings.logoutAll": "Вийти на всіх пристроях",
+  "settings.logoutAllHint": "Якщо телефон загублено. Кожен пристрій знову попросить ключ доступу.",
   "recurring.title": "Регулярні",
   "recurring.add": "Нова регулярна",
   "recurring.edit": "Змінити регулярну",

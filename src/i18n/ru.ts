@@ -327,6 +327,8 @@ const ru: Dictionary = {
   "settings.inviteReady": "Ссылка готова — действует {hours} ч",
   "settings.inviteFailed": "Не удалось создать приглашение. Нужно соединение.",
   "settings.logout": "Выйти на этом устройстве",
+  "settings.logoutAll": "Выйти на всех устройствах",
+  "settings.logoutAllHint": "Если телефон потерян. Каждое устройство снова попросит ключ доступа.",
   "recurring.title": "Регулярные",
   "recurring.add": "Новая регулярная",
   "recurring.edit": "Изменить регулярную",

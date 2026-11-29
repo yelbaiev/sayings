@@ -297,6 +297,8 @@ const en = {
   "settings.inviteReady": "Invite link ready — valid {hours}h",
   "settings.inviteFailed": "Could not create the invite. It needs a connection.",
   "settings.logout": "Sign out on this device",
+  "settings.logoutAll": "Sign out on all devices",
+  "settings.logoutAllHint": "For a lost phone. Every device will ask for its passkey again.",
   "recurring.title": "Recurring",
   "recurring.add": "New recurring",
   "recurring.edit": "Edit recurring",

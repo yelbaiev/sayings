@@ -1,4 +1,6 @@
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { z } from "zod";
 import {
   AuthError,
   isAccessConfigured,
@@ -32,12 +34,14 @@ import {
   claimOptions,
   claimVerify,
   createInvite,
+  destroyMemberSessions,
   destroySession,
   inviteOptions,
   inviteVerify,
   loginOptions,
   loginVerify,
   memberForSession,
+  purgeExpiredAuth,
   readSessionToken,
   sessionCookie,
 } from "./passkeys";
@@ -85,6 +89,26 @@ api.onError((error, c) => {
   return c.json({ error: "Something went wrong on the server. Try again." }, 500);
 });
 api.notFound((c) => c.json({ error: "not found" }, 404));
+
+/*
+ * How much a request may carry, decided before any of it is read.
+ *
+ * Nothing here needs much: a sync push is a few hundred rows of JSON, a receipt is a phone photo
+ * already scaled down, and everything else is a handful of fields. Without a cap each of these
+ * buffered whatever it was sent — the receipt route checked the size only after holding the lot.
+ */
+const KB = 1024;
+function bodyLimitFor(path: string): number {
+  if (path === "/api/sync") return 4 * KB * KB;
+  if (path === "/api/receipts") return 5 * KB * KB;
+  return 64 * KB;
+}
+api.use("*", (c, next) =>
+  bodyLimit({
+    maxSize: bodyLimitFor(c.req.path),
+    onError: (ctx) => ctx.json({ error: "request too large" }, 413),
+  })(c, next),
+);
 
 /**
  * Unauthenticated, and it must stay above the middleware below to be so. The others that are — the
@@ -137,6 +161,37 @@ api.use("*", async (c, next) => {
   return next();
 });
 
+/**
+ * The body of a passkey ceremony's second half, checked before any of it is used.
+ *
+ * These routes are public and took whatever JSON arrived as their typed argument: a missing `name`
+ * threw inside the handler, and on the invite route it threw *after* the invite had been marked
+ * used. The authenticator's own response is left to @simplewebauthn, which verifies it properly.
+ */
+const ceremonySchema = z.object({
+  challengeId: z.string().min(1).max(200),
+  name: z.string().max(100).optional(),
+  inviteToken: z.string().min(1).max(200).optional(),
+  response: z.record(z.string(), z.unknown()),
+});
+
+async function readCeremony(request: Request): Promise<{
+  challengeId: string;
+  name: string;
+  inviteToken: string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- verified by @simplewebauthn
+  response: any;
+}> {
+  const parsed = ceremonySchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) throw new AuthFlowError("malformed request", 400);
+  return {
+    challengeId: parsed.data.challengeId,
+    name: parsed.data.name ?? "",
+    inviteToken: parsed.data.inviteToken ?? "",
+    response: parsed.data.response,
+  };
+}
+
 /*
  * Authentication endpoints sit in front of the auth wall by nature. Grouped and mounted before the
  * wall so nothing here can accidentally depend on a member existing.
@@ -156,7 +211,7 @@ api.post("/auth/claim/verify", async (c) => {
     const { member, sessionToken } = await claimVerify(
       c.env.DB,
       c.req.raw,
-      await c.req.json(),
+      await readCeremony(c.req.raw),
     );
     c.header("Set-Cookie", sessionCookie(sessionToken));
     return c.json({
@@ -180,7 +235,7 @@ api.post("/auth/login/verify", async (c) => {
     const { member, sessionToken } = await loginVerify(
       c.env.DB,
       c.req.raw,
-      await c.req.json(),
+      await readCeremony(c.req.raw),
     );
     c.header("Set-Cookie", sessionCookie(sessionToken));
     return c.json({
@@ -213,7 +268,7 @@ api.post("/auth/invite/verify", async (c) => {
     const { member, sessionToken } = await inviteVerify(
       c.env.DB,
       c.req.raw,
-      await c.req.json(),
+      await readCeremony(c.req.raw),
     );
     c.header("Set-Cookie", sessionCookie(sessionToken));
     return c.json({
@@ -300,6 +355,16 @@ api.get("/version", async (c) => {
     updateAvailable: latest ? isNewer(latest.tag, __APP_VERSION__) : false,
     checkEnabled: isUpdateCheckEnabled(c.env.UPDATE_CHECK),
   });
+});
+
+/**
+ * Ends every session the caller has, this one included. Behind the wall on purpose: it acts on the
+ * verified member, never on an id from the request.
+ */
+api.post("/auth/logout-all", async (c) => {
+  const ended = await destroyMemberSessions(c.env.DB, c.get("member").id);
+  c.header("Set-Cookie", sessionCookie("", 0));
+  return c.json({ ok: true, ended });
 });
 
 /** The owner mints one-time invite links from Settings. */
@@ -437,6 +502,8 @@ api.post("/household/base", async (c) => {
         c.env.DB,
         c.env.FILES,
         new Date().toISOString().slice(0, 10),
+        // Its own file every time — see the `label` parameter.
+        `before-base-change-${Date.now().toString(36)}`,
       );
     }
     return c.json(await repriceToBase(c.env.DB, body.base));
@@ -564,7 +631,7 @@ api.get("/backups/download", async (c) => {
   // bucket be read through this endpoint.
   if (
     !key ||
-    !/^backups\/(daily|monthly)\/\d{4}-\d{2}-\d{2}\.json$/.test(key)
+    !/^backups\/(daily|monthly)\/\d{4}-\d{2}-\d{2}(-[a-z0-9-]{1,48})?\.json$/.test(key)
   ) {
     return c.json({ error: "unknown backup key" }, 400);
   }
@@ -639,6 +706,17 @@ export default {
       );
     } catch (error) {
       console.error("Backup failed:", (error as Error).message);
+    }
+
+    try {
+      const purged = await purgeExpiredAuth(env.DB);
+      if (purged.challenges || purged.sessions || purged.invites) {
+        console.log(
+          `Auth cleanup: ${purged.challenges} challenges, ${purged.sessions} sessions, ${purged.invites} invites`,
+        );
+      }
+    } catch (error) {
+      console.error("Auth cleanup failed:", (error as Error).message);
     }
 
     // Last, and in its own try: an unreachable GitHub must never cost the household a backup.

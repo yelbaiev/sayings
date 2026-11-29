@@ -33,6 +33,15 @@ export async function runBackup(
   db: D1Database,
   bucket: R2Bucket,
   today: string,
+  /**
+   * Gives the snapshot a name of its own instead of the day's.
+   *
+   * The nightly snapshot is one file per day, rewritten if it runs twice. The one taken before a
+   * base change must not share that name: a change that was interrupted and started again took a
+   * second "before" snapshot over the first, by then half-converted, and the clean state survived
+   * only in the previous night's.
+   */
+  label?: string,
 ): Promise<BackupResult> {
   const dump = await dumpHousehold(db);
   /*
@@ -68,7 +77,7 @@ export async function runBackup(
     tables: { ...dump, ...extra },
   });
 
-  const key = `backups/${kind}/${today}.json`;
+  const key = `backups/${kind}/${today}${label ? `-${label}` : ""}.json`;
   const body = new TextEncoder().encode(payload);
 
   await bucket.put(key, body, {

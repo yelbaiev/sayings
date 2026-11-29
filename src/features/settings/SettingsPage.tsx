@@ -21,7 +21,13 @@ import {
 } from "~/db/sync-client";
 import { LOCALE_LABELS } from "~/i18n";
 import { exportEverything } from "~/features/settings/export";
-import { authLogout, createInviteLink, getVersion, type VersionInfo } from "~/lib/api";
+import {
+  authLogout,
+  authLogoutEverywhere,
+  createInviteLink,
+  getVersion,
+  type VersionInfo,
+} from "~/lib/api";
 import { hardReload } from "~/lib/hard-reload";
 import { clearCachedMe } from "~/lib/me-cache";
 import { formatBytes, formatDate, formatRelativeTime } from "~/lib/format";
@@ -504,6 +510,24 @@ export function SettingsPage() {
         >
           {t("settings.logout")}
         </Button>
+
+        <Button
+          block
+          layoutClassName="mt-3"
+          onClick={() => {
+            // Only leaves once the server has confirmed: reporting a lost phone as signed out
+            // when the request never arrived would be worse than saying it failed.
+            void authLogoutEverywhere()
+              .then(() => {
+                clearCachedMe();
+                window.location.replace("/");
+              })
+              .catch((error: Error) => setToast({ message: error.message }));
+          }}
+        >
+          {t("settings.logoutAll")}
+        </Button>
+        <p className={HINT}>{t("settings.logoutAllHint")}</p>
       </details>
 
       <VersionRow />

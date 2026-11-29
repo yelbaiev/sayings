@@ -486,6 +486,25 @@ export async function setHouseholdCurrencies(
   }
   const enabled = parseEnabledCurrencies(input.enabled, input.base);
 
+  /*
+   * Not a way to change the base once anything is recorded. Every stored row carries its amount in
+   * the base it was priced in, so switching the label here without converting them makes every
+   * total wrong at once — and a later, proper base change then finds "old" and "new" equal and
+   * writes reciprocal rates under the wrong currency. A stale setup screen on the second phone, or
+   * an old client, could send exactly that. The real change is POST /household/base.
+   */
+  const current = await householdCurrencies(db);
+  if (current.base !== input.base) {
+    const recorded = await db
+      .prepare(`SELECT COUNT(*) AS count FROM transactions`)
+      .first<{ count: number }>();
+    if ((recorded?.count ?? 0) > 0) {
+      throw new Error(
+        `The base currency is ${current.base} and entries are already priced in it. Change it from Settings, which converts them.`,
+      );
+    }
+  }
+
   await db.batch([
     db
       .prepare(`UPDATE households SET base_currency = ?, enabled_currencies = ? WHERE id = ?`)

@@ -144,6 +144,40 @@ export async function destroySession(db: D1Database, token: string): Promise<voi
   await db.prepare(`DELETE FROM auth_sessions WHERE token_hash = ?`).bind(await sha256(token)).run();
 }
 
+/**
+ * Ends every session a member has, on every device. "Sign out everywhere."
+ *
+ * The answer to a lost phone. A session lasts six months and until now could only be ended from the
+ * device holding it, so a phone left in a taxi stayed signed in until someone ran SQL by hand.
+ */
+export async function destroyMemberSessions(db: D1Database, memberId: string): Promise<number> {
+  const result = await db.prepare(`DELETE FROM auth_sessions WHERE member_id = ?`).bind(memberId).run();
+  return result.meta.changes ?? 0;
+}
+
+/**
+ * Removes what has expired: challenges nobody answered, sessions past their date, old invites.
+ *
+ * Nothing else ever did. A challenge is deleted when it is answered, and anyone can ask for one
+ * without answering — the login screen does, on every visit — so the table only grew. Run nightly.
+ * Invites are kept a month past expiry so "who invited whom" survives a little while.
+ */
+export async function purgeExpiredAuth(
+  db: D1Database,
+  now = Date.now(),
+): Promise<{ challenges: number; sessions: number; invites: number }> {
+  const [challenges, sessions, invites] = await db.batch([
+    db.prepare(`DELETE FROM auth_challenges WHERE created_at < ?`).bind(now - CHALLENGE_TTL_MS),
+    db.prepare(`DELETE FROM auth_sessions WHERE expires_at < ?`).bind(now),
+    db.prepare(`DELETE FROM invites WHERE expires_at < ?`).bind(now - 30 * 24 * 60 * 60 * 1000),
+  ]);
+  return {
+    challenges: challenges?.meta.changes ?? 0,
+    sessions: sessions?.meta.changes ?? 0,
+    invites: invites?.meta.changes ?? 0,
+  };
+}
+
 export function sessionCookie(token: string, maxAgeSeconds = SESSION_TTL_MS / 1000): string {
   // __Host-: secure, no Domain, Path=/ — the strictest binding a cookie can have.
   return `${SESSION_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(maxAgeSeconds)}`;
