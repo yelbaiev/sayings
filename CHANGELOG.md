@@ -1,5 +1,29 @@
 # Changelog
 
+## Version 1.6.7
+
+- Fixed: the app now opens with no connection. A cold start without signal used to show "Failed to fetch" in front of entries that were already on the phone
+- Fixed: one entry the server refused no longer stops a phone syncing. It is set aside, the rest go through, and Settings → If something's wrong lists it with a "Send again" button
+- Fixed: a brief server error no longer throws you out of an entry you were typing, or shows "Sign in again" to someone who is signed in
+- Fixed: editing an entry on an archived account keeps it on that account. Saving used to move it to your first account and read its amount in that account's currency
+- Fixed: a correction made offline is no longer undone by the overnight exchange-rate update
+- Fixed: an entry made on a phone that was offline while the main currency was changed is converted when it arrives, instead of being counted in the wrong currency
+- Fixed: a phone left open while the other person changes the main currency follows the change without a restart
+- Fixed: a change made by the other phone during a sync can no longer be skipped for good
+- Fixed: "Re-sync from scratch" pressed in the middle of a sync no longer leaves the phone with only a few entries
+- Fixed: tapping Save twice quickly no longer records the entry twice
+- Fixed: two identical rows in one import file (two bus tickets on the same day) are both imported
+- Fixed: a phone whose clock is set ahead can no longer lock entries against edits from the other phone
+- Added: the status label at the top now says when sync keeps failing, when an entry was not saved, when your edit was replaced by a newer one, and when you need to sign in again
+- Added: Settings → If something's wrong → "Sign out on all devices", for a lost phone
+- Changed: a new app icon — a ring split between what came in and what is left. Remove SAYings from the iPhone home screen and add it again to see it
+- Changed: the installed version is no longer readable without signing in, and the sign-in return link can no longer be pointed at another site
+- Changed: expired sign-in sessions, invites and unanswered sign-in requests are cleared every night
+- Changed (self-hosting): `npm run deploy` now runs the checks and the build before it touches the database, and keeps the newest 30 pre-deploy dumps instead of all of them
+- Fixed (self-hosting): `npm run db:restore` with a pre-deploy `.sql` dump now works on a database that already has tables; it used to stop at the first one
+- Fixed (self-hosting): after "run npm run db:migrate", the app recovers as soon as the migration is applied instead of staying on the error for a while
+- Changed (self-hosting): `npm install` switches on the pre-push check that keeps your installation's ids out of a public fork
+
 ## Version 1.6.6
 
 - Added: each budget on the Budgets page also shows its amount in your other currencies at today's rate — a hryvnia limit with "≈ €" under it, a euro limit with "≈ ₴"
