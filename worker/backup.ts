@@ -98,8 +98,30 @@ export async function runBackup(
     .run();
 
   const pruned = await prune(bucket, db, kind);
+  await prunePreDeploy(bucket);
 
   return { key, bytes: body.byteLength, rows, kind, pruned };
+}
+
+/** How many pre-deploy SQL dumps to keep in the bucket. See scripts/db-backup.mjs, which uploads them. */
+const PRE_DEPLOY_KEEP = 30;
+
+/**
+ * Trims the dumps `npm run deploy` uploads before each migration.
+ *
+ * They sit outside the two prefixes below, so nothing ever removed them — and unlike the nightly
+ * snapshot they are whole-database dumps, session hashes and push keys included. Best-effort: a
+ * listing that fails must not cost the snapshot that was just written.
+ */
+async function prunePreDeploy(bucket: R2Bucket): Promise<void> {
+  try {
+    const listing = await bucket.list({ prefix: "backups/pre-deploy/" });
+    const keys = listing.objects.map((object) => object.key).sort();
+    const doomed = keys.slice(0, Math.max(0, keys.length - PRE_DEPLOY_KEEP));
+    if (doomed.length > 0) await bucket.delete(doomed);
+  } catch (error) {
+    console.error("Pre-deploy dump cleanup failed:", (error as Error).message);
+  }
 }
 
 /** Deletes snapshots beyond the retention window for one kind. */

@@ -21,7 +21,7 @@
  */
 
 /** Tables a device replicates. Their rows are re-stamped with the new rev. */
-const SYNCED = ["members", "accounts", "categories", "transactions", "budgets", "recurring", "quick_tiles"];
+export const SYNCED = ["members", "accounts", "categories", "transactions", "budgets", "recurring", "quick_tiles"];
 
 /** Restored by replacing the table's contents. Order: parents before the rows that point at them. */
 const REPLACED = [...SYNCED, "credentials", "fx_rates", "app_meta"];
@@ -107,4 +107,58 @@ export function snapshotToStatements(json) {
   }
 
   return { statements, warnings };
+}
+
+/**
+ * Wraps a `wrangler d1 export` dump so it can be applied to a database that already has tables.
+ *
+ * A dump is `CREATE TABLE …; INSERT …;` for every table, written for an empty database. Applied to
+ * the live one — which is what a rollback is — it stopped at the first "table already exists", and
+ * the documented way back from a bad deploy did nothing. So every table the dump is about to create
+ * is dropped first, inside the dump's own deferred-foreign-key transaction, and the dump then
+ * rebuilds it. Tables the dump does not mention are left alone.
+ *
+ * And the same rule as a JSON restore: every replicated row gets a fresh rev above anything a
+ * device has seen, or no phone would ever re-read the restored state. `liveRev` is the counter of
+ * the database being replaced, read before it is dropped — the dump's own counter is older.
+ *
+ * Returned in three parts because the dump itself cannot be split into statements safely (its
+ * values contain semicolons and newlines); the caller writes them to one file in this order.
+ *
+ * @param {string} dump     contents of the .sql file
+ * @param {number} liveRev  household_seq.rev of the database about to be replaced, or 0
+ * @returns {{ prelude: string[], dump: string, epilogue: string[], tables: string[] }}
+ */
+export function wrapDump(dump, liveRev = 0) {
+  const tables = [];
+  for (const match of dump.matchAll(/^CREATE TABLE (?:IF NOT EXISTS )?["`]?([A-Za-z_][A-Za-z0-9_]*)["`]?/gm)) {
+    if (!tables.includes(match[1])) tables.push(match[1]);
+  }
+  if (tables.length === 0) {
+    throw new Error("This file creates no tables, so it is not a database dump. Nothing was changed.");
+  }
+
+  const prelude = [
+    "PRAGMA defer_foreign_keys=TRUE;",
+    // Children before parents is not required with foreign keys deferred, but it reads correctly
+    // and costs nothing: the dump lists parents first.
+    ...[...tables].reverse().map((table) => `DROP TABLE IF EXISTS "${table}";`),
+  ];
+
+  const floor = Number.isFinite(liveRev) && liveRev > 0 ? Math.floor(liveRev) : 0;
+  const epilogue = [];
+  if (tables.includes("household_seq")) {
+    epilogue.push(
+      "INSERT OR IGNORE INTO household_seq (household_id, rev) VALUES ('hh_default', 0);",
+      `UPDATE household_seq SET rev = MAX(rev, ${floor}) + 1 WHERE household_id = 'hh_default';`,
+    );
+    for (const table of SYNCED) {
+      if (!tables.includes(table)) continue;
+      epilogue.push(
+        `UPDATE ${table} SET rev = (SELECT rev FROM household_seq WHERE household_id = 'hh_default');`,
+      );
+    }
+  }
+
+  return { prelude, dump, epilogue, tables };
 }

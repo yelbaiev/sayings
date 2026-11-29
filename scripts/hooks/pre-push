@@ -2,8 +2,9 @@
 #
 # Refuses to push anything carrying one installation's own identifiers.
 #
-# This repository is public and one branch deliberately is not: `live` holds the real Cloudflare
-# Access team domain, the audience tag, the D1 database id and the Worker's hostname. None of those
+# This repository is public and one file deliberately is not: the gitignored `wrangler.local.jsonc`
+# holds the real Cloudflare Access team domain, the audience tag, the D1 database id and the Worker's
+# hostname, and the tracked `wrangler.jsonc` is a blank template. None of those
 # are credentials — the AUD travels inside every Access JWT and the team domain is in the sign-in URL
 # — but publishing them hands anyone the exact address to point a convincing phishing page at, and
 # there is no reason to.
@@ -23,7 +24,8 @@
 # and then it protects nothing: an earlier draft flagged the words "`workers.dev` route" in the setup
 # guide and two test fixtures.
 #
-# Install:  git config core.hooksPath scripts/hooks
+# Install:  automatic — `npm install` runs scripts/install-hooks.mjs. By hand:
+#           git config core.hooksPath scripts/hooks
 # Bypass:   git push --no-verify
 
 remote_name="$1"
@@ -67,6 +69,12 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
 
   [ -z "$files" ] && continue
 
+  # One path per line, spaces and all. Left to the default, a path with a space in it split into two
+  # names that do not exist, and the file was skipped without a word.
+  old_ifs=$IFS
+  IFS='
+'
+  set -f
   for file in $files; do
     # A file this push deletes cannot leak anything.
     git cat-file -e "$local_sha:$file" 2>/dev/null || continue
@@ -97,13 +105,40 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
       fail=1
     fi
   done
+  set +f
+  IFS=$old_ifs
+
+  # And every commit on the way there, not only where it ends up. A value added in one commit and
+  # removed in the next is gone from the tip and still readable by commit hash, which is the threat
+  # named at the top. Only lines these commits *add* are looked at.
+  if [ "$remote_sha" = "$zero" ]; then
+    history=$(git log -p --no-color --format= "$local_sha" --not --remotes="$remote_name") || exit 1
+  else
+    history=$(git log -p --no-color --format= "$remote_sha..$local_sha") || exit 1
+  fi
+  past=$(printf '%s\n' "$history" | grep -E '^\+[^+]' | grep -E "$PATTERNS" | grep -vE "$ALLOW" | sort -u)
+  status=$?
+  if [ "$status" -gt 1 ]; then
+    echo "  pre-push: the scan of the commits being pushed failed. Refusing." >&2
+    exit 1
+  fi
+  if [ -n "$past" ]; then
+    if [ "$fail" -eq 0 ]; then
+      printf '\n  Refusing to push to %s: a commit in this push carries one installation'"'"'s own\n' "$remote_name"
+      printf '  configuration, even if a later commit removes it, and this repository is public.\n\n'
+    fi
+    echo "  (in the history of this push)"
+    echo "$past" | sed 's/^/      /'
+    fail=1
+  fi
 done
 
 if [ "$fail" -ne 0 ]; then
   cat <<'EOF'
 
-  `live` is meant to stay on this machine. To publish a change, make it on `main` and merge
-  main into live to deploy — never the other direction.
+  Those values belong in wrangler.local.jsonc, which is gitignored; the tracked wrangler.jsonc
+  stays a blank template. If a commit in this push added one, rewrite that commit before pushing —
+  removing it in a later commit leaves it readable by hash.
 
   If this really is intended:  git push --no-verify
 

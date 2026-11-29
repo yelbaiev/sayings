@@ -321,3 +321,88 @@ describe("restore", () => {
     expect(deleted?.deleted).toBe(1);
   });
 });
+
+describe("restoring a .sql dump over a database that already has tables", () => {
+  /*
+   * The documented way back from a bad deploy: `npm run db:restore -- backups/pre-deploy-….sql`.
+   * A dump is CREATE TABLE + INSERT for an empty database, and the live one is not empty, so it
+   * stopped at the first "table already exists". Run here with scratch tables rather than the real
+   * ones, so the rest of this file keeps its schema.
+   */
+  const DUMP = [
+    "PRAGMA defer_foreign_keys=TRUE;",
+    "CREATE TABLE scratch_parent (id TEXT PRIMARY KEY, name TEXT NOT NULL);",
+    "INSERT INTO scratch_parent VALUES('p1','from the dump');",
+    "CREATE TABLE IF NOT EXISTS \"scratch_child\" (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES scratch_parent(id));",
+    "INSERT INTO scratch_child VALUES('c1','p1');",
+    "CREATE INDEX scratch_child_parent ON scratch_child(parent_id);",
+  ].join("\n");
+
+  beforeEach(async () => {
+    await env.DB.batch([
+      env.DB.prepare(`DROP TABLE IF EXISTS scratch_child`),
+      env.DB.prepare(`DROP TABLE IF EXISTS scratch_parent`),
+      env.DB.prepare(`CREATE TABLE scratch_parent (id TEXT PRIMARY KEY, name TEXT NOT NULL)`),
+      env.DB.prepare(
+        `CREATE TABLE scratch_child (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES scratch_parent(id))`,
+      ),
+      env.DB.prepare(`INSERT INTO scratch_parent VALUES ('p9', 'entered after the dump')`),
+      env.DB.prepare(`INSERT INTO scratch_child VALUES ('c9', 'p9')`),
+    ]);
+  });
+
+  it("fails as it is — which is what the script used to run", async () => {
+    await expect(
+      env.DB.batch(DUMP.split("\n").map((statement) => env.DB.prepare(statement))),
+    ).rejects.toThrow(/already exists/);
+  });
+
+  it("replaces the tables once wrapped", async () => {
+    const { wrapDump } = await import("../../scripts/restore-sql.mjs");
+    const wrapped = wrapDump(DUMP, 0);
+    expect(wrapped.tables).toEqual(["scratch_parent", "scratch_child"]);
+
+    await env.DB.batch(
+      [...wrapped.prelude, ...wrapped.dump.split("\n"), ...wrapped.epilogue].map((statement) =>
+        env.DB.prepare(statement),
+      ),
+    );
+
+    const parents = await env.DB.prepare(`SELECT id, name FROM scratch_parent`).all();
+    expect(parents.results).toEqual([{ id: "p1", name: "from the dump" }]);
+    const children = await env.DB.prepare(`SELECT id FROM scratch_child`).all();
+    expect(children.results).toEqual([{ id: "c1" }]);
+  });
+
+  it("puts every replicated row above any cursor a phone could hold", async () => {
+    const { wrapDump } = await import("../../scripts/restore-sql.mjs");
+    const dump = [
+      "CREATE TABLE household_seq (household_id TEXT PRIMARY KEY, rev INTEGER NOT NULL);",
+      "INSERT INTO household_seq VALUES('hh_default',40);",
+      "CREATE TABLE transactions (id TEXT PRIMARY KEY, rev INTEGER);",
+      "CREATE TABLE fx_rates (on_date TEXT);",
+    ].join("\n");
+
+    // The live database had moved on to 97 since the dump was taken at 40.
+    const { epilogue } = wrapDump(dump, 97);
+    expect(epilogue).toContain(
+      "UPDATE household_seq SET rev = MAX(rev, 97) + 1 WHERE household_id = 'hh_default';",
+    );
+    expect(epilogue.some((statement) => statement.startsWith("UPDATE transactions SET rev ="))).toBe(true);
+    // Not a replicated table: no rev to stamp.
+    expect(epilogue.some((statement) => statement.includes("fx_rates"))).toBe(false);
+  });
+
+  it("refuses a file that is not a dump, before touching anything", async () => {
+    const { wrapDump } = await import("../../scripts/restore-sql.mjs");
+    expect(() => wrapDump("SELECT 1;")).toThrow(/not a database dump/);
+  });
+
+  it("knows the same replicated tables the app does", async () => {
+    // Hand-copied into the script because it runs under plain node. A table added to one list and
+    // not the other would be backed up and never restored.
+    const { SYNCED } = await import("../../scripts/restore-sql.mjs");
+    const { SYNCED_TABLES } = await import("@shared/schema");
+    expect([...SYNCED].sort()).toEqual([...SYNCED_TABLES].sort());
+  });
+});

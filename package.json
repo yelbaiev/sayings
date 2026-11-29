@@ -16,7 +16,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "deploy": "npm run db:backup && npm run db:migrate && vite build && node scripts/check-bundle.mjs && wrangler deploy -c \"$(node scripts/wrangler-config.mjs --built)\"",
+    "deploy": "npm run verify && vite build && node scripts/check-bundle.mjs && npm run db:backup && npm run db:migrate && wrangler deploy -c \"$(node scripts/wrangler-config.mjs --built)\"",
+    "prepare": "node scripts/install-hooks.mjs",
     "db:backup": "node scripts/db-backup.mjs",
     "db:migrate": "wrangler d1 migrations apply DB --remote -c \"$(node scripts/wrangler-config.mjs --path)\"",
     "db:restore": "node scripts/db-restore.mjs",
@@ -28,7 +29,7 @@
     "verify": "npm run lint && npm run typecheck && npm test",
     "cf-typegen": "wrangler types"
   },
-  "//deploy": "Backup, then migrate, then ship. The order is deliberate: an installation may be several versions behind and about to apply four migrations at once, with nobody but its owner able to fix it. Migrations reference the DB *binding*, not the database name, because the name differs per installation.",
+  "//deploy": "Check, build and inspect the bundle first — everything that can fail on this machine fails before the remote database is touched; a build error used to leave production migrated with the old Worker still serving. Then backup, then migrate, then ship. That order is deliberate too: an installation may be several versions behind and about to apply four migrations at once, with nobody but its owner able to fix it. Migrations reference the DB *binding*, not the database name, because the name differs per installation.",
   "cloudflare": {
     "label": "SAYings",
     "products": [

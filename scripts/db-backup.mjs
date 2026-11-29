@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { backupBucketName, configPath } from "./wrangler-config.mjs";
 
 /**
@@ -44,6 +44,29 @@ if (bytes === 0) {
   throw new Error(`${file} is empty — refusing to treat that as a backup`);
 }
 console.log(`✓ ${file} (${(bytes / 1024).toFixed(1)} kB)`);
+
+/*
+ * Keep the newest thirty, drop the rest.
+ *
+ * One of these is written on every deploy and none was ever removed: ninety-four of them, 86 MB,
+ * each a complete copy of the household's finances in plain SQL — session hashes and push keys
+ * included, which the nightly snapshot deliberately leaves out. Thirty deploys back is further than
+ * a rollback has ever needed to go, and the nightly snapshots in R2 cover the long term.
+ */
+const KEEP = 30;
+const dumps = readdirSync(dir)
+  .filter((name) => /^pre-deploy-.*\.sql$/.test(name) && !name.endsWith(".restore.sql"))
+  .sort(); // ISO-stamped, so this is oldest first
+for (const name of dumps.slice(0, Math.max(0, dumps.length - KEEP))) {
+  unlinkSync(`${dir}/${name}`);
+  // The wrapped copy db:restore writes beside a dump, if there is one.
+  try {
+    unlinkSync(`${dir}/${name.replace(/\.sql$/, ".restore.sql")}`);
+  } catch {
+    // None.
+  }
+}
+if (dumps.length > KEEP) console.log(`✓ removed ${dumps.length - KEEP} old dumps, kept ${KEEP}`);
 
 if (local) process.exit(0);
 

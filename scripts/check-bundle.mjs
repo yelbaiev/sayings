@@ -45,18 +45,32 @@ if (survivors.length > 0) {
   );
 }
 
-// The client half, checked the same way: a bundle without the current version is a stale one.
+/*
+ * The version, as the string literal vite's `define` writes — in quotes — rather than as bare text.
+ * "1.6.7" turns up by coincidence in 800 kB of minified code often enough (a dependency's own
+ * version, a number in a path) that looking for the digits alone would pass a stale bundle.
+ */
 const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+const literal = new RegExp(`["'\`]${version.replaceAll(".", "\\.")}["'\`]`);
+
+if (!literal.test(worker)) {
+  throw new Error(
+    `${workerPath} does not contain version ${version}. ` +
+      `The Worker bundle is stale — deploying it would ship the previous release's API.`,
+  );
+}
+
+// The client half, checked the same way: a bundle without the current version is a stale one.
 const html = readFileSync("dist/client/index.html", "utf8");
 const entry = /src="([^"]*index-[^"]*\.js)"/.exec(html)?.[1];
 if (!entry) throw new Error("dist/client/index.html has no entry script — the client build is wrong.");
 
 const client = readFileSync(`dist/client${entry.replace(/^\/?/, "/")}`, "utf8");
-if (!client.includes(version)) {
+if (!literal.test(client)) {
   throw new Error(
     `dist/client${entry} does not contain version ${version}. ` +
       `The client bundle is stale — deploying it would ship the previous release.`,
   );
 }
 
-console.log(`✓ bundle checked: worker built by vite, client at ${version}`);
+console.log(`✓ bundle checked: worker and client built by vite, both at ${version}`);

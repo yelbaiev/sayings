@@ -30,9 +30,15 @@ export function migrationNumber(filename: string): number {
 }
 
 /**
- * Result cached per isolate. The schema cannot change under a running Worker without a new
- * deployment, so one query per isolate is enough — and putting this in front of every request
- * must not add a database round trip to every request.
+ * A *passing* result, cached per isolate. Once the database is at or past what the code expects it
+ * stays there — migrations only go forward — so one query per isolate is enough, and putting this
+ * in front of every request must not add a round trip to every request.
+ *
+ * A failing result is not cached. "Behind" is the one answer that is meant to change while the
+ * Worker runs: the 503 tells the owner to run the migration, and when both were cached, running it
+ * changed nothing until Cloudflare happened to retire the isolate — the app kept refusing a
+ * database that was by then correct. A broken deployment pays one small query per request, which is
+ * the right price for it noticing the moment it is fixed.
  */
 let cached: SchemaStatus | null = null;
 
@@ -63,8 +69,9 @@ export async function checkSchema(db: D1Database, expectedFilename: string): Pro
   // Deliberately not an equality check. A database *ahead* of the code happens during a rollback,
   // and because migrations are additive by rule (docs/decisions/0004) the old code's columns are
   // all still there. Blocking that would turn a working rollback into an outage.
-  cached = { ok: applied >= expected, applied, expected };
-  return cached;
+  const status = { ok: applied >= expected, applied, expected };
+  if (status.ok) cached = status;
+  return status;
 }
 
 export function schemaErrorMessage(status: SchemaStatus): string {

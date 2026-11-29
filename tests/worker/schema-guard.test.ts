@@ -90,6 +90,22 @@ describe("checkSchema", () => {
     expect(queries).toBe(1);
   });
 
+  it("asks again after a failure, so running the migration is noticed at once", async () => {
+    // The 503 says "run npm run db:migrate". If the failure were cached, doing so would change
+    // nothing until the isolate was retired.
+    resetSchemaStatusCache();
+    let applied = ["0001_a.sql"];
+    const db = {
+      prepare: () => ({
+        all: () => Promise.resolve({ results: applied.map((name) => ({ name })) }),
+      }),
+    } as unknown as D1Database;
+
+    expect((await checkSchema(db, "0003_x.sql")).ok).toBe(false);
+    applied = ["0001_a.sql", "0002_b.sql", "0003_x.sql"];
+    expect((await checkSchema(db, "0003_x.sql")).ok).toBe(true);
+  });
+
   it("names the command to run, because nobody else can run it for them", () => {
     const message = schemaErrorMessage({ ok: false, applied: 1, expected: 5 });
     expect(message).toContain("npm run db:migrate");
