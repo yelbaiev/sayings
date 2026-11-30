@@ -224,3 +224,121 @@ describe("a pull", () => {
     expect(bounded.map((row) => row.id)).toEqual(["tx_one"]);
   });
 });
+
+/**
+ * Counts round trips to the database. `batch` is one, however many statements it carries, which is
+ * how D1 counts it too.
+ */
+function counting(db: D1Database): { db: D1Database; calls: () => number } {
+  let calls = 0;
+  const real = new WeakMap<object, D1PreparedStatement>();
+  const wrap = (statement: D1PreparedStatement): D1PreparedStatement => {
+    const proxy = new Proxy(statement, {
+      get(target, prop) {
+        if (prop === "bind") return (...args: unknown[]) => wrap(target.bind(...args));
+        if (prop === "first" || prop === "all" || prop === "run" || prop === "raw") {
+          return (...args: unknown[]) => {
+            calls += 1;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            return (target as any)[prop](...args);
+          };
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+    real.set(proxy, statement);
+    return proxy;
+  };
+  const proxied = new Proxy(db, {
+    get(target, prop) {
+      if (prop === "prepare") return (sql: string) => wrap(target.prepare(sql));
+      if (prop === "batch") {
+        return (statements: D1PreparedStatement[]) => {
+          calls += 1;
+          return target.batch(statements.map((statement) => real.get(statement) ?? statement));
+        };
+      }
+      return Reflect.get(target, prop);
+    },
+  });
+  return { db: proxied, calls: () => calls };
+}
+
+describe("a large push", () => {
+  const many = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      table: "transactions",
+      row: txRow({ id: `tx_bulk_${String(i).padStart(3, "0")}`, amount_minor: 100 + i }),
+    }));
+
+  it("stays within what one request may ask of the database", async () => {
+    // 500 is the most a phone sends at once. The free plan allows fifty calls a request; this
+    // used to make a thousand.
+    const counted = counting(env.DB);
+    const response = await handleSync(counted.db, testMember, { since: 0, changes: many(500) });
+
+    expect(response.rejected).toEqual([]);
+    expect(counted.calls()).toBeLessThan(50);
+    const { n } = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM transactions`).first<{ n: number }>())!;
+    expect(n).toBe(500);
+  });
+
+  it("still gives every row a rev of its own, in the order sent", async () => {
+    const before = await currentRev(env.DB);
+    await push(many(120));
+
+    const { results } = await env.DB.prepare(`SELECT id, rev FROM transactions ORDER BY id`).all<{
+      id: string;
+      rev: number;
+    }>();
+    expect(results.map((row) => row.rev)).toEqual(results.map((_, i) => before + 1 + i));
+    expect(await currentRev(env.DB)).toBe(before + 120);
+  });
+
+  it("loses only the row the database refuses, wherever in a group it falls", async () => {
+    const changes = many(120);
+    changes[10]!.row.import_hash = "dup";
+    changes[77]!.row.import_hash = "dup";
+
+    const response = await push(changes);
+
+    expect(response.rejected).toEqual([
+      expect.objectContaining({ index: 77, id: "tx_bulk_077" }),
+    ]);
+    const { n } = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM transactions`).first<{ n: number }>())!;
+    expect(n).toBe(119);
+    // Nothing above the counter, and the counter is what the last stored row carries.
+    const { top } = (await env.DB.prepare(`SELECT MAX(rev) AS top FROM transactions`).first<{ top: number }>())!;
+    expect(top).toBeLessThanOrEqual(await currentRev(env.DB));
+  });
+
+  it("compares a row sent twice with its own earlier copy", async () => {
+    const response = await push([
+      { table: "transactions", row: txRow({ id: "tx_twice", note: "newer", updated_at: 1_780_000_000_500 }) },
+      { table: "transactions", row: txRow({ id: "tx_twice", note: "older", updated_at: 1_780_000_000_100 }) },
+      { table: "transactions", row: txRow({ id: "tx_thrice", note: "first", updated_at: 1_780_000_000_100 }) },
+      { table: "transactions", row: txRow({ id: "tx_thrice", note: "second", updated_at: 1_780_000_000_500 }) },
+    ]);
+
+    expect((await stored("tx_twice"))!.note).toBe("newer");
+    expect((await stored("tx_thrice"))!.note).toBe("second");
+    expect(response.conflicts).toEqual([
+      expect.objectContaining({ row: expect.objectContaining({ id: "tx_twice", note: "newer" }) }),
+    ]);
+  });
+
+  it("reports a conflict against what was stored before the push", async () => {
+    await push([{ table: "transactions", row: txRow({ id: "tx_old", note: "theirs", updated_at: 1_780_000_009_000 }) }]);
+    const changes = many(60);
+    changes[30] = { table: "transactions", row: txRow({ id: "tx_old", note: "mine", updated_at: 1_780_000_000_000 }) };
+
+    const response = await push(changes);
+
+    expect(response.conflicts).toEqual([
+      expect.objectContaining({ row: expect.objectContaining({ id: "tx_old", note: "theirs" }) }),
+    ]);
+    expect((await stored("tx_old"))!.note).toBe("theirs");
+    const { n } = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM transactions`).first<{ n: number }>())!;
+    expect(n).toBe(60);
+  });
+});

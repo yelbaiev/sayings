@@ -217,7 +217,13 @@ export async function claimVerify(
 ): Promise<{ member: MemberRecord; sessionToken: string }> {
   if ((await memberCount(db)) > 0) throw new AuthFlowError("already claimed", 409);
   const parsed = await verifyRegistration(db, request, body.challengeId, "claim", body.response);
-  const member = await createMember(db, body.name, "owner");
+  /*
+   * The check above is a courtesy; this is the gate. Two people finishing the ceremony at the same
+   * moment both pass a count taken before either has written, and both became owners. The insert
+   * itself now carries the condition, so the database decides, and exactly one of them gets a row.
+   */
+  const member = await createMember(db, body.name, "owner", { onlyIfUnclaimed: true });
+  if (!member) throw new AuthFlowError("already claimed", 409);
   await storeCredential(db, member.id, parsed, body.name);
   return { member, sessionToken: await createSession(db, member.id) };
 }
@@ -270,7 +276,7 @@ export async function inviteVerify(
   if (!(await consumeInvite(db, inviteHash))) {
     throw new AuthFlowError("invite is invalid or expired", 403);
   }
-  const member = await createMember(db, body.name, "member");
+  const member = (await createMember(db, body.name, "member"))!;
   await storeCredential(db, member.id, parsed, body.name);
   return { member, sessionToken: await createSession(db, member.id) };
 }
@@ -332,17 +338,19 @@ export async function loginVerify(
   if (!credential) throw new AuthFlowError("unknown credential", 403);
 
   const { rpID, origin } = rpFrom(request);
-  const result = await verifyAuthenticationResponse({
-    response: body.response,
-    expectedChallenge: stored.challenge,
-    expectedOrigin: origin,
-    expectedRPID: rpID,
-    credential: {
-      id: credential.id,
-      publicKey: fromBase64url(credential.public_key),
-      counter: credential.counter,
-    },
-  });
+  const result = await refusing(() =>
+    verifyAuthenticationResponse({
+      response: body.response,
+      expectedChallenge: stored.challenge,
+      expectedOrigin: origin,
+      expectedRPID: rpID,
+      credential: {
+        id: credential.id,
+        publicKey: fromBase64url(credential.public_key),
+        counter: credential.counter,
+      },
+    }),
+  );
   if (!result.verified) throw new AuthFlowError("verification failed", 403);
 
   await db
@@ -369,6 +377,22 @@ export class AuthFlowError extends Error {
   constructor(message: string, status: number) {
     super(message);
     this.status = status;
+  }
+}
+
+/**
+ * Runs a WebAuthn verification, turning its exceptions into a refusal.
+ *
+ * The library throws on most mismatches — wrong challenge, wrong origin, a bad signature, a counter
+ * that went backwards — rather than returning `verified: false`. Uncaught, a forged or stale
+ * response was answered with a 500, as if the server had broken. It is a 403. The library's message
+ * is not passed on: it says which check failed, which is of use only to whoever is probing.
+ */
+async function refusing<T>(verify: () => Promise<T>): Promise<T> {
+  try {
+    return await verify();
+  } catch {
+    throw new AuthFlowError("verification failed", 403);
   }
 }
 
@@ -407,12 +431,14 @@ async function verifyRegistration(
   }
 
   const { rpID, origin } = rpFrom(request);
-  const result = await verifyRegistrationResponse({
-    response,
-    expectedChallenge: stored.challenge,
-    expectedOrigin: origin,
-    expectedRPID: rpID,
-  });
+  const result = await refusing(() =>
+    verifyRegistrationResponse({
+      response,
+      expectedChallenge: stored.challenge,
+      expectedOrigin: origin,
+      expectedRPID: rpID,
+    }),
+  );
   if (!result.verified || !result.registrationInfo) {
     throw new AuthFlowError("verification failed", 403);
   }
@@ -452,7 +478,9 @@ async function createMember(
   db: D1Database,
   name: string,
   role: "owner" | "member",
-): Promise<MemberRecord> {
+  /** Insert only while the household has no members; returns null when it already has one. */
+  options: { onlyIfUnclaimed?: boolean } = {},
+): Promise<MemberRecord | null> {
   const id = crypto.randomUUID();
   const member: MemberRecord = {
     id,
@@ -464,14 +492,15 @@ async function createMember(
   };
   const now = Date.now();
   // One batch: the rev and the row it labels become visible together. See bumpRevStatement.
-  await db.batch([
+  const results = await db.batch([
     bumpRevStatement(db),
     db
       .prepare(
         `INSERT INTO members
            (id, household_id, email, display_name, avatar_color, locale, role,
             created_at, rev, updated_at, updated_by, deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${REV_IN_BATCH}, ?, ?, 0)`,
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ${REV_IN_BATCH}, ?, ?, 0
+          ${options.onlyIfUnclaimed ? "WHERE NOT EXISTS (SELECT 1 FROM members WHERE deleted = 0)" : ""}`,
       )
       .bind(
         member.id,
@@ -487,5 +516,7 @@ async function createMember(
         member.id,
       ),
   ]);
+  // A refused claim still spends a rev, which costs nothing: revs only need to rise.
+  if (results[1]?.meta.changes !== 1) return null;
   return member;
 }

@@ -14,6 +14,7 @@ import {
   changesThrough,
   currentRev,
   existingUpdatedAt,
+  existingUpdatedAtMany,
   householdCurrencies,
   readRow,
   upsertStatement,
@@ -45,6 +46,22 @@ const PULL_LIMIT = 2000;
  */
 const MAX_CLOCK_SKEW_MS = 5 * 60_000;
 
+/**
+ * How many accepted rows are written in one round trip to the database.
+ *
+ * Each row used to cost two: a read of the stored `updated_at`, then its own write. A push of 500
+ * imported rows was a thousand calls, which is slow on any plan and over the free plan's allowance
+ * of fifty per request by a factor of twenty. The reads are now one query per ninety rows, made up
+ * front, and the writes go in groups of this size — about fifteen calls for the same push.
+ */
+const WRITE_GROUP = 50;
+
+interface PendingWrite {
+  index: number;
+  table: SyncedTable;
+  row: Record<string, unknown> & { id: string; updated_at: number };
+}
+
 export async function handleSync(
   db: D1Database,
   member: MemberRecord,
@@ -63,6 +80,75 @@ export async function handleSync(
   const now = Date.now();
   /** Read once, and only if a pushed transaction needs it. */
   let base: string | undefined;
+
+  /* What is stored for every row in this push, read in bulk before any of them is looked at. */
+  const idsByTable = new Map<SyncedTable, string[]>();
+  for (const change of changes) {
+    const id = change.row.id;
+    if (typeof id !== "string") continue;
+    idsByTable.set(change.table, [...(idsByTable.get(change.table) ?? []), id]);
+  }
+  const storedAt = new Map<string, number>();
+  for (const [table, ids] of idsByTable) {
+    for (const [id, updatedAt] of await existingUpdatedAtMany(db, table, [...new Set(ids)])) {
+      storedAt.set(`${table}:${id}`, updatedAt);
+    }
+  }
+
+  /** Accepted rows waiting to be written together. */
+  let pending: PendingWrite[] = [];
+
+  /**
+   * One row, in its own batch with its own rev. The path every row took before grouping, and still
+   * the one a group falls back to when the database refuses it.
+   */
+  const writeOne = async ({ index, table, row }: PendingWrite): Promise<void> => {
+    try {
+      await db.batch([
+        bumpRevStatement(db),
+        upsertStatement(db, table, row, { revInBatch: true, unlessOlder: true }),
+      ]);
+    } catch (error) {
+      /*
+       * A constraint the schema above does not express — a unique index, a NOT NULL column. The row
+       * can never be stored as it is, so it is refused like an invalid one. Anything else is the
+       * database having a bad moment, and is thrown so the client retries the batch.
+       */
+      const message = (error as Error).message ?? "";
+      if (!/constraint/i.test(message)) throw error;
+      rejected.push({ index, table, id: row.id, error: constraintMessage(message) });
+      // It was noted as stored when it was queued. Put back what is really there.
+      const actual = await existingUpdatedAt(db, table, row.id);
+      if (actual === null) storedAt.delete(`${table}:${row.id}`);
+      else storedAt.set(`${table}:${row.id}`, actual);
+    }
+  };
+
+  /**
+   * Writes what is waiting: a rev bump and an upsert per row, all in one transaction, so every row
+   * still gets a rev of its own, in order — see bumpRevStatement.
+   *
+   * A batch is all or nothing. If one row breaks a constraint the whole group is rolled back, and
+   * it is then written row by row to find which, so one bad row costs its neighbours a slower
+   * round rather than their place.
+   */
+  const flush = async (): Promise<void> => {
+    if (pending.length === 0) return;
+    const group = pending;
+    pending = [];
+    if (group.length === 1) return writeOne(group[0]!);
+    try {
+      await db.batch(
+        group.flatMap(({ table, row }) => [
+          bumpRevStatement(db),
+          upsertStatement(db, table, row, { revInBatch: true, unlessOlder: true }),
+        ]),
+      );
+    } catch (error) {
+      if (!/constraint/i.test((error as Error).message ?? "")) throw error;
+      for (const write of group) await writeOne(write);
+    }
+  };
 
   for (const [index, change] of changes.entries()) {
     const schema = tableSchemas[change.table];
@@ -86,6 +172,7 @@ export async function handleSync(
      * stored row, never the payload.
      */
     if (change.table === "members") {
+      await flush();
       const storedMember = await readRow(db, "members", String(candidate.id));
       if (candidate.id !== member.id || !storedMember) {
         if (storedMember) conflicts.push({ table: "members", row: storedMember });
@@ -137,10 +224,23 @@ export async function handleSync(
       await priceInBase(db, row, base as Currency);
     }
 
+    /*
+     * The same row twice in one push. The second must be compared with the first, which is not in
+     * the database yet — so the first is written, and this one reads what is really there.
+     */
+    const key = `${change.table}:${row.id}`;
+    if (pending.some((write) => write.table === change.table && write.row.id === row.id)) {
+      await flush();
+      const fresh = await existingUpdatedAt(db, change.table, row.id);
+      if (fresh === null) storedAt.delete(key);
+      else storedAt.set(key, fresh);
+    }
+
     // Last-write-wins. A row older than what is stored loses, and the stored version is
     // returned so the client can heal its local copy instead of retrying forever.
-    const stored = await existingUpdatedAt(db, change.table, row.id);
-    if (stored !== null && stored > row.updated_at) {
+    const stored = storedAt.get(key);
+    if (stored !== undefined && stored > row.updated_at) {
+      await flush();
       const winner = await readRow(db, change.table, row.id);
       if (winner) conflicts.push({ table: change.table, row: winner });
       continue;
@@ -149,22 +249,12 @@ export async function handleSync(
     // A fresh rev per accepted row keeps the stream strictly ordered, so another device's
     // cursor lands between rows rather than in the middle of a batch. Allocated in the same batch
     // as the write, so the rev never exists without its row — see bumpRevStatement.
-    try {
-      await db.batch([
-        bumpRevStatement(db),
-        upsertStatement(db, change.table, row, { revInBatch: true, unlessOlder: true }),
-      ]);
-    } catch (error) {
-      /*
-       * A constraint the schema above does not express — a unique index, a NOT NULL column. The row
-       * can never be stored as it is, so it is refused like an invalid one. Anything else is the
-       * database having a bad moment, and is thrown so the client retries the batch.
-       */
-      const message = (error as Error).message ?? "";
-      if (!/constraint/i.test(message)) throw error;
-      rejected.push({ index, table: change.table, id: row.id, error: constraintMessage(message) });
-    }
+    pending.push({ index, table: change.table, row });
+    storedAt.set(key, row.updated_at);
+    if (pending.length >= WRITE_GROUP) await flush();
   }
+
+  await flush();
 
   /*
    * The head, read once, before any table. Seven tables are read one after another, and a push from

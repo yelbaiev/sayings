@@ -1,9 +1,11 @@
 import { accountDelta, type Minor } from "@shared/money";
 import type { Account, Category, Member, QuickTile, Transaction } from "@shared/schema";
 import { useLiveQuery } from "dexie-react-hooks";
+import { useMemo } from "react";
 import { useApp } from "~/app/AppContext";
 import { localizedCategoryName } from "~/i18n/categories";
 import { db } from "./dexie";
+import { useLedger } from "./ledger";
 
 /**
  * Read layer. Every query runs against the local mirror, never the network — which is why
@@ -113,23 +115,23 @@ export function matchesFilters(tx: Transaction, filters: TransactionFilters): bo
   return true;
 }
 
-/** Newest first, which is the order every list in the app wants. */
+/**
+ * Newest first, which is the order every list in the app wants.
+ *
+ * Filtered in memory from the one shared read — see ledger.ts for why, and for the measurements.
+ */
 export function useTransactions(filters: TransactionFilters = {}): Transaction[] {
+  const ledger = useLedger();
   const key = JSON.stringify(filters);
-  return (
-    useLiveQuery(async () => {
-      const rows = alive(await db.transactions.toArray());
-      return rows
-        .filter((tx) => matchesFilters(tx, filters))
-        .sort(
-          (a, b) => b.occurred_on.localeCompare(a.occurred_on) || b.updated_at - a.updated_at,
-        );
-    }, [key]) ?? []
+  return useMemo(
+    () => ledger.filter((tx) => matchesFilters(tx, filters)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` is the filters, by value
+    [ledger, key],
   );
 }
 
 export function useTransactionCount(): number {
-  return useLiveQuery(async () => alive(await db.transactions.toArray()).length) ?? 0;
+  return useLedger().length;
 }
 
 /**
@@ -140,17 +142,19 @@ export function useTransactionCount(): number {
  * and a new quick tile would prefill from one.
  */
 export function useLatestTransaction(): Transaction | undefined {
-  return useLiveQuery(async () => {
-    const excluded = new Set(
-      (await db.accounts.toArray())
-        .filter((a) => a.exclude_from_totals === 1)
-        .map((a) => a.id),
-    );
-    const rows = alive(await db.transactions.toArray()).filter(
-      (tx) => !excluded.has(tx.account_id),
-    );
-    return rows.sort((a, b) => b.updated_at - a.updated_at)[0];
-  });
+  const ledger = useLedger();
+  const excluded = useLiveQuery(async () =>
+    (await db.accounts.toArray()).filter((a) => a.exclude_from_totals === 1).map((a) => a.id),
+  );
+  return useMemo(() => {
+    const skip = new Set(excluded ?? []);
+    let latest: Transaction | undefined;
+    for (const tx of ledger) {
+      if (skip.has(tx.account_id)) continue;
+      if (!latest || tx.updated_at > latest.updated_at) latest = tx;
+    }
+    return latest;
+  }, [ledger, excluded]);
 }
 
 /* -------------------------------------------------------------------------- balances */
@@ -174,7 +178,7 @@ export interface AccountBalance {
  *
  * Derived by summing rather than stored, because a stored balance is a second source of
  * truth that drifts the moment a sync arrives out of order. Summing ~35k rows in memory is
- * a few milliseconds and always correct.
+ * a few milliseconds and always correct; reading them is the cost, and ledger.ts pays it once.
  *
  * The base-currency figure uses each transaction's *own* snapshotted rate, so historical
  * balances do not shift when today's rate moves.
@@ -260,8 +264,13 @@ export function useBalances(): AccountBalance[] {
 export function useAccountHasTransactions(accountId: string): boolean {
   return (
     useLiveQuery(async () => {
-      const rows = alive(await db.transactions.toArray());
-      return rows.some((tx) => tx.account_id === accountId || tx.to_account_id === accountId);
+      // Both legs are indexed, so this stops at the first row naming the account.
+      const isAlive = (tx: Transaction) => tx.deleted === 0;
+      const [out, incoming] = await Promise.all([
+        db.transactions.where("account_id").equals(accountId).filter(isAlive).first(),
+        db.transactions.where("to_account_id").equals(accountId).filter(isAlive).first(),
+      ]);
+      return !!(out ?? incoming);
     }, [accountId]) ?? false
   );
 }

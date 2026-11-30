@@ -1,7 +1,6 @@
 import { convertMinor } from "@shared/money";
 import { type Currency } from "@shared/currency";
 import type { TxKind } from "@shared/money";
-import { serialiseTemplate, type QuickTileTemplate } from "@shared/quick-tile";
 import type { Transaction } from "@shared/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "~/app/AppContext";
@@ -9,37 +8,27 @@ import { getDevicePrefs, setDevicePrefs, type DevicePrefs } from "~/db/dexie";
 import { newId, put, putMany, remove } from "~/db/mutations";
 import { buildTransaction } from "~/db/transaction-row";
 import { useAccounts, useCategories, useMembers, useTransactions } from "~/db/queries";
-import {
-  EMPTY_EXPRESSION,
-  evaluate,
-  formatExpression,
-  fromMinor,
-  isEmpty,
-  pressBackspace,
-  pressDecimal,
-  pressDigit,
-  pressEquals,
-  pressOperator,
-  type Expression,
-  type Operator,
-} from "~/lib/calc";
-import { AmountField } from "./AmountField";
-import { nextOccurrence } from "~/lib/recurring";
+import { EMPTY_EXPRESSION, evaluate, fromMinor, type Expression } from "~/lib/calc";
 import { Button } from "~/ui/Button";
-import { rateFor } from "~/lib/fx";
 import { addDaysIso, formatMoney, todayIso } from "~/lib/format";
 import { findLikelyDuplicate, resolveAccountId } from "~/lib/predict";
-import { Amount, Chip, Sheet, type ToastSpec } from "~/ui";
+import { Chip, Sheet, type ToastSpec } from "~/ui";
 import { cn } from "~/lib/cn";
 import { HoldButton } from "~/ui/HoldButton";
 import { CARD } from "~/ui/recipes";
+import { AmountDisplay } from "./AmountDisplay";
 import { Keypad } from "./Keypad";
+import { KindSwitch } from "./KindSwitch";
 import { EntryRow } from "./EntryRow";
+import { makeRecurring } from "./make-recurring";
 import { AccountSheet, CategorySheet } from "./PickerSheets";
 import { RateField, formatRate } from "./RateField";
 import { DateChip } from "./DateChip";
 import { ReceiptField } from "./ReceiptField";
 import { SplitSheet } from "./SplitSheet";
+import { TransferDestination } from "./TransferDestination";
+import { useAmountKeyboard } from "./useAmountKeyboard";
+import { useEntryRate } from "./useEntryRate";
 import { haptic } from "~/lib/haptics";
 
 /**
@@ -51,6 +40,10 @@ import { haptic } from "~/lib/haptics";
  * with no typing beyond the amount.
  *
  * The save is optimistic and never awaits the network. See src/db/mutations.ts.
+ *
+ * This file holds the form's state and its two saves. The parts with a life of their own are
+ * beside it: the rate (useEntryRate), the hardware keyboard (useAmountKeyboard), the amount block
+ * (AmountDisplay), the kind switch, a transfer's destination, and "make recurring".
  */
 
 /* Seven, not six: the grid is four columns and the "All" button occupies a cell, so six left a
@@ -130,31 +123,6 @@ export function EntrySheet({
    */
   const [picker, setPicker] = useState<null | "account" | "to" | "category">(null);
   const [prefs, setPrefs] = useState<DevicePrefs | null>(null);
-  /**
-   * The rate from our sources, and the rate as typed. Both tagged with what they are a rate *for*.
-   *
-   * The tag is the point. A rate is only meaningful for one currency on one date, and all three of
-   * those move while the sheet is open — switching to a euro card, then to a dollar one, then changing
-   * the date. Untagged, the previous answer stays in state looking current: a euro rate applied to a
-   * dollar amount is not an error, it is a number 7% wrong that nothing questions.
-   *
-   * Tagging also removes the need to clear either one in an effect, which is where the cascading
-   * render would have come from.
-   */
-  const [sourceRate, setSourceRate] = useState<{
-    for: string;
-    rate: number;
-    estimated: boolean;
-  } | null>(null);
-  /** Whether the rate editor is showing. Closed by default: seeing the figure is the common need. */
-  const [rateOpen, setRateOpen] = useState(false);
-  const [manualEntry, setManualEntry] = useState<{ currency: Currency; text: string } | null>(
-    // An existing transaction whose rate was corrected by hand keeps that correction, and keeps it as
-    // a correction: reverting to the reference rate has to be a deliberate act.
-    editing?.fx_source === "manual"
-      ? { currency: editing.currency as Currency, text: String(editing.fx_rate) }
-      : null,
-  );
   // Captured once when the sheet opens: the duplicate window is relative to that moment,
   // and reading the clock during render would make the memo impure.
   const [nowMs] = useState(() => Date.now());
@@ -197,61 +165,14 @@ export function EntrySheet({
   const toAccount = accounts.find((a) => a.id === toAccountId && a.id !== account?.id);
   const currency: Currency = (account?.currency as Currency) ?? baseCurrency;
 
-  /** What a rate in state has to be a rate for, to still be the right one. */
-  const rateKey = `${currency}:${occurredOn}:${baseCurrency}`;
-
-  useEffect(() => {
-    let live = true;
-    // Called even when the currency is the base, where it answers 1 with no I/O. One path rather than
-    // a synchronous branch that sets state during the effect — which is what triggers a cascade.
-    void rateFor(currency, occurredOn, baseCurrency).then((found) => {
-      if (live) setSourceRate({ for: rateKey, ...found });
-    });
-    return () => {
-      live = false;
-    };
-  }, [currency, occurredOn, baseCurrency, rateKey]);
-
-  /**
-   * The rate this transaction will be saved with, and whether it is the person's own.
-   *
-   * Derived rather than stored so the field and the save can never disagree — the bug this shape
-   * prevents is a rate shown on screen and a different one written to the row.
-   */
-  const resolvedRate = sourceRate?.for === rateKey ? sourceRate : null;
-  const rateText = manualEntry?.currency === currency ? manualEntry.text : null;
-  const typedRate = rateText === null ? null : Number(rateText.replace(",", "."));
-  const manualRate =
-    typedRate !== null && Number.isFinite(typedRate) && typedRate > 0 ? typedRate : null;
+  const { resolvedRate, rateText, manualRate, rateOpen, setRateOpen, typeRate, resetRate, rateToSave } =
+    useEntryRate({ currency, occurredOn, baseCurrency, editing });
   const amountMinor = evaluate(expression, currency);
   /** What this costs the household, at whatever rate is in force — source or corrected. */
   const convertedMinor = useMemo(
     () => convertMinor(amountMinor, manualRate ?? resolvedRate?.rate ?? 1, currency, baseCurrency),
     [amountMinor, manualRate, resolvedRate, currency, baseCurrency],
   );
-  /*
-   * The amount line: the expression as typed, or the figure once there is only a figure.
-   *
-   * Empty while the pad is open and nothing has been keyed. A `0` sitting in an active field is a
-   * value the field does not have — it reads as an amount already entered, and the first digit
-   * then looks like it replaced something rather than like it was the first thing typed. Closed
-   * and empty, the `0` comes back: a blank field with no keypad under it looks broken.
-   */
-  const amountText =
-    isEmpty(expression) && keypadOpen ? "" : formatExpression(expression, currency, locale);
-  /*
-   * The figure shrinks rather than clipping, the way a calculator's does. A receipt of three or
-   * four terms is longer than any single amount, and losing the end of it — which is the part
-   * being typed — would be worse than losing a few points of type size.
-   */
-  const amountSize =
-    amountText.length <= 12
-      ? "text-[32px]"
-      : amountText.length <= 18
-        ? "text-[26px]"
-        : amountText.length <= 26
-          ? "text-[20px]"
-          : "text-[17px]";
 
   /*
    * In seeded order, on purpose — never re-ranked by usage.
@@ -322,76 +243,8 @@ export function EntrySheet({
       ? Boolean(toAccount) && (!crossCurrency || (toAmountMinor ?? 0) > 0)
       : Boolean(categoryId));
 
-  /*
-   * Physical keyboard entry.
-   *
-   * Without this the app is unusable with a mouse: the amount is a button that opens an on-screen
-   * keypad, so entering 1550 on a computer meant clicking four keys on a phone dialler. The keypad
-   * is right for a thumb and absurd for someone sitting at a keyboard.
-   *
-   * Reuses the same `calc.ts` functions the on-screen keys call, so both paths share one tested
-   * implementation of the arithmetic and the currency's digit limit.
-   *
-   * Not gated on pointer type: an iPad with a keyboard attached should behave the same way.
-   */
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      // The note field and the search box are real text inputs. Their keystrokes are theirs.
-      const active = document.activeElement;
-      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return;
-      // Escape belongs to the sheet, which closes on it; modified keys belong to the browser.
-      if (event.key === "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
-
-      if (/^[0-9]$/.test(event.key)) {
-        event.preventDefault();
-        setExpression((current) => pressDigit(current, event.key, currency));
-        return;
-      }
-
-      // Both separators, whichever the keyboard produces and whichever the locale expects.
-      if (event.key === "." || event.key === ",") {
-        event.preventDefault();
-        setExpression((current) => pressDecimal(current, currency));
-        return;
-      }
-
-      if (event.key === "+" || event.key === "-" || event.key === "*" || event.key === "/") {
-        event.preventDefault();
-        const operator = event.key satisfies Operator;
-        setExpression((current) => pressOperator(current, operator));
-        return;
-      }
-
-      // The display shows the working until this key, so a hardware keyboard needs it as much as
-      // the pad does. Enter is not it: Enter saves.
-      if (event.key === "=") {
-        event.preventDefault();
-        setExpression((current) => pressEquals(current, currency));
-        return;
-      }
-
-      if (event.key === "Backspace") {
-        event.preventDefault();
-        setExpression(pressBackspace);
-        return;
-      }
-
-      // Enter saves, but only from the sheet's own surface — never while a button is focused, or
-      // it would fire that button and save at the same time.
-      if (event.key === "Enter" && canSave && !(active instanceof HTMLButtonElement)) {
-        event.preventDefault();
-        void handleSave();
-      }
-    };
-
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-    // No dependency array on purpose. The handler closes over `currency`, `canSave` and
-    // `handleSave`, all of which change as the form is filled in, and `handleSave` is a new
-    // function every render — so a dependency list would either be a lie or list everything.
-    // Re-binding one document listener per render is cheap, and cleanup runs in the same commit as
-    // setup, so there is no window where the keyboard is dead.
-  });
+  // Declared below; a function declaration, so it is in scope here.
+  useAmountKeyboard(currency, setExpression, canSave ? () => void handleSave() : null);
 
   /**
    * Writes a split as one transaction per line, all sharing a `split_parent_id`.
@@ -409,7 +262,7 @@ export function EntrySheet({
 
     try {
       // The rate on screen, typed correction included — the same rule handleSave follows below.
-      const resolved = resolvedRate ?? (await rateFor(currency, occurredOn, baseCurrency));
+      const resolved = await rateToSave();
       const parentId = editing?.split_parent_id ?? newId();
 
       const rows: { table: "transactions"; row: Record<string, unknown> }[] = lines.map((line) => ({
@@ -458,14 +311,8 @@ export function EntrySheet({
     saving.current = true;
 
     try {
-      /*
-       * The rate already on screen, not a fresh lookup.
-       *
-       * Re-fetching here would discard a correction the person just typed — and would do it silently,
-       * because the saved amount would still look plausible. The fallback is only for the case where
-       * the effect has not resolved yet, which the sheet's own state machine makes nearly impossible.
-       */
-      const resolved = resolvedRate ?? (await rateFor(currency, occurredOn, baseCurrency));
+      // The rate already on screen, typed correction included — see useEntryRate.
+      const resolved = await rateToSave();
 
       const row = buildTransaction({
         id: editing?.id ?? newId(),
@@ -557,48 +404,13 @@ export function EntrySheet({
   );
 
   const toRow = needsDestination ? (
-    <>
-      <EntryRow
-        icon={toAccount?.icon ?? "🏦"}
-        color={toAccount?.color}
-        label={t("entry.to")}
-        value={toAccount?.name}
-        placeholder={t("entry.to")}
-        onClick={() => setPicker("to")}
-      />
-
-      {/* Cross-currency transfers take both legs explicitly rather than deriving the
-          second from a rate, so neither balance inherits a rounding error. */}
-      {crossCurrency && (
-        <div className={cn(CARD, "mt-3")}>
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs text-muted-foreground">
-              {toAccount!.name} {t("entry.receives")}
-            </span>
-            <Amount
-              minor={toAmountMinor ?? 0}
-              currency={toAccount!.currency as Currency}
-              tone="income"
-              cents
-            />
-          </div>
-          {/*
-            The pad, not a text field. This leg used to take digits through a raw input that
-            stripped anything but `[\d.,]` straight into an expression's `current` — no arithmetic,
-            no grouping, and the only amount in the app whose display disagreed with the one
-            directly above it.
-          */}
-          <div className="mt-2">
-            <AmountField
-              valueMinor={toAmountMinor}
-              currency={toAccount!.currency as Currency}
-              onChange={setToAmountMinor}
-              label={`${toAccount!.name} ${t("entry.amount")}`}
-            />
-          </div>
-        </div>
-      )}
-    </>
+    <TransferDestination
+      toAccount={toAccount}
+      crossCurrency={Boolean(crossCurrency)}
+      toAmountMinor={toAmountMinor}
+      onAmountChange={setToAmountMinor}
+      onPick={() => setPicker("to")}
+    />
   ) : null;
 
   const categoryRow = (
@@ -637,46 +449,11 @@ export function EntrySheet({
     onSaved();
   }
 
-  /**
-   * Turns this transaction into a monthly schedule.
-   *
-   * Monthly on the transaction's own day-of-month, because that is what a recurring payment almost
-   * always is — rent, a subscription, a standing transfer. Weekly and yearly exist but guessing
-   * between them from a single transaction would be a coin flip, so the schedule is created and the
-   * toast says where to change it.
-   *
-   * Transfers cannot become schedules: a template needs a category, and a transfer has none.
-   */
+  /** Makes a monthly schedule out of the saved entry — see make-recurring.ts. */
   async function handleMakeRecurring(tx: Transaction) {
-    if (!tx.category_id) return;
-    const template: QuickTileTemplate = {
-      kind: tx.kind === "income" ? "income" : "expense",
-      amount_minor: tx.amount_minor,
-      currency: tx.currency as Currency,
-      category_id: tx.category_id,
-      account_id: tx.account_id,
-      note: tx.note ?? null,
-    };
     const category = allCategories.find((c) => c.id === tx.category_id);
     const label = tx.note?.trim() || category?.name || t(`kind.${tx.kind}`);
-    const dayOf = Number(tx.occurred_on.slice(8, 10));
-
-    await put(
-      "recurring",
-      {
-        id: newId(),
-        label,
-        template: serialiseTemplate(template),
-        cadence: "monthly",
-        day_of: dayOf,
-        // Never today: posting it immediately would duplicate the transaction it came from.
-        next_on: nextOccurrence(tx.occurred_on, "monthly", dayOf),
-        active: 1,
-        created_by: me.id,
-      } as never,
-      me,
-    );
-
+    if (!(await makeRecurring(tx, label, me))) return;
     onSaved({ message: t("entry.madeRecurring", { label }) });
   }
 
@@ -740,38 +517,15 @@ export function EntrySheet({
     </div>
   ) : null;
 
-  /**
-   * The kind switch, rendered as the sheet's title.
-   *
-   * It is what the dialog is about, so a separate heading saying "New transaction" above it was the
-   * same information twice — and it cost a row on a form that has to fit above the keypad.
-   */
+  // Changing the kind clears the category: an expense category means nothing on an income.
   const kindSwitch = (
-    <div
-      className="mr-2 flex min-w-0 flex-1 rounded-lg bg-muted p-1"
-      role="group"
-      aria-label={t("entry.kind")}
-    >
-      {(["expense", "income", "transfer"] as TxKind[]).map((option) => (
-        <button
-          key={option}
-          type="button"
-          className={cn(
-            "min-h-9 min-w-0 flex-1 truncate rounded-md text-sm font-medium text-muted-foreground",
-            kind === option && "bg-background text-foreground shadow-sm",
-          )}
-          aria-pressed={kind === option}
-          onClick={() => {
-            // Guard on a real change: tapping the current kind used to clear the category.
-            if (option === kind) return;
-            setKind(option);
-            setCategoryId(null);
-          }}
-        >
-          {t(`kind.${option}`)}
-        </button>
-      ))}
-    </div>
+    <KindSwitch
+      kind={kind}
+      onChange={(next) => {
+        setKind(next);
+        setCategoryId(null);
+      }}
+    />
   );
 
   return (
@@ -791,82 +545,19 @@ export function EntrySheet({
         </>
       }
     >
-      {/*
-        The amount block: what it costs the household, above what it costs in the account's own
-        currency, with the code of that currency alongside.
-
-        The converted figure sits *above* rather than in a field of its own. It is the same fact the
-        rate is, said in the only unit anyone reasons about — and as a line above the number it needs
-        no label, no row, and no explanation. Tapping it opens the rate, which is where the small
-        number came from; that is a far better home for the control than a permanent field, because
-        the rate is worth correcting perhaps twice a year and worth *seeing* every time.
-      */}
-      <div className="mt-3">
-        {currency !== baseCurrency && (
-          <button
-            type="button"
-            data-slot="converted-amount"
-            className="block px-3 pb-0.5 text-xs tabular-nums text-muted-foreground hover:text-foreground active:opacity-70"
-            onClick={() => setRateOpen(true)}
-          >
-            {formatMoney(convertedMinor, baseCurrency, locale, { cents: true })}
-            {manualRate !== null && (
-              <span className="ml-0.5" title={t("entry.rateEdited")} aria-hidden>
-                ✎
-              </span>
-            )}
-          </button>
-        )}
-
-        {/* No currency badge beside the field: the symbol inside the amount already says it, and the
-            same fact twice on one line reads as two facts. The account row below is where the
-            currency is *chosen*, via the account. */}
-        <div className="flex items-stretch gap-2">
-          {/* The amount doubles as the control that summons the keypad, so there is one obvious
-              place to tap rather than a separate affordance. */}
-          <button
-            type="button"
-            className={cn(
-              // Centred, not baseline-aligned: the figure changes type size as the expression grows.
-              "flex min-h-14 w-full items-center justify-start gap-2 rounded-lg border px-3 py-2.5",
-              keypadOpen ? "border-primary bg-secondary" : "border-border bg-card",
-            )}
-            onClick={() => {
-              setKeypadOpen(true);
-              setRateOpen(false);
-            }}
-            aria-expanded={keypadOpen}
-            aria-label={t("entry.amount")}
-          >
-            {/*
-              One line, showing exactly what was keyed: `120 + 45,5` while an expression is open,
-              the result once `=` closes it. Two things were wrong with showing the running total
-              here instead. The number in the biggest type on screen was one nobody had typed —
-              `120 + 45` drew as 165 — and, because it was a *number*, anything typed that did not
-              change it was invisible: `45`, `45,` and `45,0` were all `45`, so the decimal key
-              looked broken until a second fraction digit arrived.
-            */}
-            {/* Equal-width digits, unlike other figures this size. This one changes under the
-                finger — every keypress rewrites it — and proportional digits make it jitter
-                sideways as 1s and 8s trade places. Alignment here is against its own previous
-                frame. */}
-            <span
-              className={cn(
-                "sensitive block min-w-0 flex-1 truncate text-left font-bold tabular-nums tracking-tight",
-                amountSize,
-                kind === "expense" && "text-expense",
-                kind === "income" && "text-income",
-                kind === "transfer" && "text-transfer",
-              )}
-              aria-live="polite"
-            >
-              {amountText}
-            </span>
-          </button>
-
-        </div>
-
-      </div>
+      <AmountDisplay
+        kind={kind}
+        expression={expression}
+        currency={currency}
+        convertedMinor={convertedMinor}
+        rateEdited={manualRate !== null}
+        keypadOpen={keypadOpen}
+        onOpenKeypad={() => {
+          setKeypadOpen(true);
+          setRateOpen(false);
+        }}
+        onOpenRate={() => setRateOpen(true)}
+      />
 
       {noteRow}
       {dateRow}
@@ -903,8 +594,8 @@ export function EntrySheet({
               rate={rateText ?? (resolvedRate ? formatRate(resolvedRate.rate) : "")}
               estimated={rateText === null && (resolvedRate?.estimated ?? true)}
               edited={rateText !== null}
-              onChange={(text) => setManualEntry({ currency, text })}
-              onReset={() => setManualEntry(null)}
+              onChange={typeRate}
+              onReset={resetRate}
             />
           </Sheet>
         )}

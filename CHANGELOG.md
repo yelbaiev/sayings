@@ -1,5 +1,14 @@
 # Changelog
 
+## Version 1.6.9
+
+- Fixed: two people opening a brand-new installation at the same moment can no longer both become its owner
+- Fixed: a sign-in that fails its passkey check is now refused as a failed sign-in, not reported as a server error
+- Changed: sending many entries at once, such as an import, takes about 15 database calls per 500 entries instead of about 1,000, which keeps large imports within the free Cloudflare plan's limits
+- Changed: every screen now shares one read of your entries instead of each part reading them separately, so the app stays quick as the history grows
+- Added: `npm run db:restore -- <dump> --persist-to=<folder>` restores a backup into a throwaway local database, to check a backup works without touching anything real
+- Changed: the entry screen and the report charts are split into smaller files, with no change to how they look or behave
+
 ## Version 1.6.8
 
 - Fixed: exchange rates added later for past dates now reach your phones. After filling in old rates before an import, a phone kept pricing those dates from the nearest earlier rate, or as an estimate, until its data was cleared

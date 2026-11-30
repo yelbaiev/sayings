@@ -69,7 +69,10 @@ Passkey-first (ADR 0008). The Worker accepts either of two proofs, checked in th
    accepted. An Access identity gets a member row on first sight.
 
 A new installation has no members and offers only **claim**: the first passkey registered becomes
-the owner, and an installation with members refuses claiming for good. The owner mints one-time
+the owner, and an installation with members refuses claiming for good. The owner's row is inserted
+only if there is still no member, in the insert itself, so two people finishing a claim at the same
+moment cannot both become owners. A response that fails WebAuthn verification — wrong challenge,
+wrong site, bad signature — is answered 403. The owner mints one-time
 invite links (`POST /api/invites`, 48 hours, stored hashed); whoever opens one registers their own
 passkey. Challenges are single-use rows with a ten-minute life.
 
@@ -97,6 +100,10 @@ is the highest rev it has been given; a pull is "everything above my cursor".
 
 **Push.** Whole rows, applied one at a time, last-write-wins on `updated_at`:
 
+- The stored `updated_at` of every pushed row is read up front, ninety ids to a query, and accepted
+  rows are written fifty to a transaction, each with a rev of its own in the order sent. A push of
+  500 rows is about fifteen database calls. If a group breaks a constraint it is rolled back and
+  written row by row, so only the offending row is refused.
 - `household_id` and `updated_by` are set by the server; a member may write only their own member
   row, and not its role, email or deletion.
 - A row that fails validation or a database constraint is **refused on its own** and listed in
@@ -155,12 +162,27 @@ table, then every transaction and same-currency budget, in bounded steps the cli
   30 daily and 12 monthly kept. `npm run db:restore` turns one back into SQL
   (`scripts/restore-sql.mjs`): sessions cleared, every row re-stamped with a fresh rev.
 - **Pre-deploy dump** (`scripts/db-backup.mjs`): a full `.sql` export before each migration, on disk
-  and in R2, newest 30 kept. `db:restore` wraps it so it replaces the existing tables.
+  and in R2, newest 30 kept. `db:restore` wraps it so it replaces the existing tables. With
+  `--persist-to=<dir>` it restores into a throwaway local database, to rehearse one.
 - **Update check** (`worker/update-check.ts`): the nightly run asks GitHub for the latest release
   of `UPSTREAM_REPO` unless `UPDATE_CHECK` is `off`; `GET /api/version` reports what it found to
   Settings. Nothing is sent.
 
+## Reading the ledger on the device
+
+Every screen wants the transactions and most want all of them, since a balance is a sum over the
+lot. `src/db/ledger.ts` holds one live subscription to the table — alive rows, newest first — and
+the hooks in `src/db/queries.ts` filter it in memory, so a change costs one read however many hooks
+are on screen. Measured in Chrome on a laptop: one read is 6 ms at 1,200 rows and about 200 ms at
+35,000, while filtering the rows in memory is under 4 ms. Narrow questions (one account's statement,
+whether an account is in use) ask an index instead.
+
 ## Ways into a new entry
+
+`EntrySheet.tsx` holds the form's state and its two saves; the rate (`useEntryRate`), the hardware
+keyboard (`useAmountKeyboard`), the amount block, the kind switch, a transfer's destination and
+"make recurring" are files beside it. The report charts are one per file in
+`src/features/reports/charts/`.
 
 All of them end in the same `EntrySheet`, opened by the Shell (`src/app/Shell.tsx`) with an optional
 starting kind:

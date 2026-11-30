@@ -362,6 +362,33 @@ export async function existingUpdatedAt(
   return row?.updated_at ?? null;
 }
 
+/**
+ * Stored `updated_at` for many rows of one table at once. Ids with no row are absent from the map.
+ *
+ * In chunks, because D1 allows a hundred bound parameters to a statement.
+ */
+export async function existingUpdatedAtMany(
+  db: D1Database,
+  table: SyncedTable,
+  ids: string[],
+): Promise<Map<string, number>> {
+  assertKnownTable(table);
+  const out = new Map<string, number>();
+  const CHUNK = 90;
+  for (let start = 0; start < ids.length; start += CHUNK) {
+    const chunk = ids.slice(start, start + CHUNK);
+    const { results } = await db
+      .prepare(
+        `SELECT id, updated_at FROM ${table}
+          WHERE household_id = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
+      )
+      .bind(HOUSEHOLD_ID, ...chunk)
+      .all<{ id: string; updated_at: number }>();
+    for (const row of results) out.set(row.id, row.updated_at);
+  }
+  return out;
+}
+
 /** Reads a full row, used to hand a conflict's winning version back to the client. */
 export async function readRow(
   db: D1Database,

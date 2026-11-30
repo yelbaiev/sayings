@@ -16,9 +16,8 @@ import { resetHousehold, testMember } from "./helpers";
 /**
  * The passkey layer's gates and bookkeeping, against real D1.
  *
- * The WebAuthn ceremony itself is not exercised here — a genuine attestation needs a browser
- * authenticator, and @simplewebauthn's own suite covers the cryptography. What this file pins is
- * everything *around* the ceremony, which is where this design's security actually lives: who may
+ * The WebAuthn ceremony itself is exercised in passkey-ceremony.test.ts, with a software
+ * authenticator. What this file pins is everything *around* the ceremony, which is where this design's security actually lives: who may
  * start a claim, what an invite token is worth after use, and what a stolen database row can and
  * cannot do.
  */

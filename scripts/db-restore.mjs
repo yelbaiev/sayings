@@ -16,14 +16,20 @@ import { configPath } from "./wrangler-config.mjs";
  *
  *   npm run db:restore -- backups/pre-deploy-2026-08-06T10-30-00.sql
  *   npm run db:restore -- ~/Downloads/sayings-2026-08-06.json --local
+ *
+ * To rehearse a restore without touching anything real, point it at a throwaway local database:
+ *
+ *   npm run db:restore -- backups/pre-deploy-….sql --persist-to=/tmp/rehearsal
  */
 
 const args = process.argv.slice(2);
-const local = args.includes("--local");
+const persistTo = args.find((arg) => arg.startsWith("--persist-to="))?.slice("--persist-to=".length);
+// A directory of its own only exists locally, so naming one means local.
+const local = args.includes("--local") || !!persistTo;
 const source = args.find((arg) => !arg.startsWith("--"));
 
 if (!source) {
-  console.error("usage: npm run db:restore -- <file.sql|file.json> [--local]");
+  console.error("usage: npm run db:restore -- <file.sql|file.json> [--local] [--persist-to=<dir>]");
   process.exit(1);
 }
 if (!existsSync(source)) {
@@ -31,7 +37,7 @@ if (!existsSync(source)) {
   process.exit(1);
 }
 
-const scope = local ? "--local" : "--remote";
+const scope = local ? ["--local", ...(persistTo ? ["--persist-to", persistTo] : [])] : ["--remote"];
 
 /** The sync counter of the database about to be replaced. 0 if it cannot be read — say, no tables. */
 function liveRev() {
@@ -39,7 +45,7 @@ function liveRev() {
     const out = execFileSync(
       "npx",
       [
-        "wrangler", "d1", "execute", "DB", scope, "--json",
+        "wrangler", "d1", "execute", "DB", ...scope, "--json",
         "--command", "SELECT rev FROM household_seq WHERE household_id = 'hh_default'",
         "-c", configPath(),
       ],
@@ -81,7 +87,7 @@ execFileSync(
     "d1",
     "execute",
     "DB",
-    scope,
+    ...scope,
     `--file=${sqlFile}`,
     "--yes",
     // This installation's config, as db:backup uses. Without it wrangler read the tracked template,

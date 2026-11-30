@@ -47,6 +47,15 @@ after each, commit per group, bump and push once at the end.
 - [x] ARCHITECTURE.md covers sessions, update check, schema guard, FX, receipts, the cursor protocol
 - [x] Smaller false claims (CI, `/design`, lint rule, Settings labels, user-guide index)
 
-## Not in this release
-- Splitting `EntrySheet.tsx` / `charts.tsx`, and replacing whole-ledger reads with indexed queries:
-  measured first, then done on their own.
+## Follow-ups (1.6.8 and 1.6.9)
+- [x] Backfilled exchange rates reach phones; a week's lookback for revised rates (1.6.8)
+- [x] A source's own pivot currency gets a rate (1.6.8)
+- [x] Tests: the device sync loop, both rate sources, the passkey ceremonies
+- [x] First-claim race closed in the insert
+- [x] SQL rollback rehearsed through real `wrangler`; `--persist-to` for rehearsals
+- [x] A large push is ~15 database calls, not ~1000
+- [x] Whole-ledger reads measured; one shared read instead of one per hook
+- [x] `EntrySheet.tsx` and `charts.tsx` split
+
+## Still open
+- Nothing has been checked on a real phone.

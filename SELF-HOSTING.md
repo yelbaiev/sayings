@@ -200,6 +200,13 @@ If you deployed with the button, check which command your Workers Builds configu
 npm run db:restore -- backups/pre-deploy-<timestamp>.sql
 ```
 
+To check that a dump restores before you need it, rehearse into a throwaway local database. Nothing
+real is touched:
+
+```sh
+npm run db:restore -- backups/pre-deploy-<timestamp>.sql --persist-to=/tmp/rehearsal
+```
+
 `db:backup` leaves the dump in `backups/` on the machine that ran the deploy, and also uploads it to
 `r2://<your-bucket>/backups/pre-deploy/`. If the deploy ran somewhere else, only the R2 copy
 survives — fetch it from the dashboard or with `wrangler r2 object get`.
