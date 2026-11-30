@@ -18,6 +18,7 @@ import {
 } from "./db";
 import {
   backfillRange,
+  rateCount,
   ratesSince,
   reconcileEstimatedRates,
   runDailyFxUpdate,
@@ -535,7 +536,9 @@ api.get("/fx", async (c) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(since)) {
     return c.json({ error: "since must be YYYY-MM-DD" }, 400);
   }
-  return c.json({ rates: await ratesSince(c.env.DB, since) });
+  // `total` lets a device notice rates stored for dates behind its cursor — see rateCount.
+  const rates = await ratesSince(c.env.DB, since);
+  return c.json({ rates, total: await rateCount(c.env.DB) });
 });
 
 /**

@@ -50,8 +50,9 @@ afterEach(cleanup);
  *
  * AppProvider reads the member row through Dexie so a language change on the other phone appears
  * without a refresh, and jsdom has no IndexedDB. Mocking the module beats adding fake-indexeddb: the
- * components under test here do not exercise storage, and a fake database would invite tests that
- * pretend to cover sync — which is covered properly against real D1 in tests/worker.
+ * components under test here do not exercise storage. Sync is covered where it can be covered
+ * properly: the server against real D1 in tests/worker, and the device loop — with a real Dexie on an
+ * in-memory IndexedDB — in tests/unit/sync-client.test.ts.
  */
 vi.mock("dexie-react-hooks", () => ({
   useLiveQuery: () => undefined,

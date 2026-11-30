@@ -1,5 +1,12 @@
 # Changelog
 
+## Version 1.6.8
+
+- Fixed: exchange rates added later for past dates now reach your phones. After filling in old rates before an import, a phone kept pricing those dates from the nearest earlier rate, or as an estimate, until its data was cleared
+- Fixed: a rate corrected by the bank within the last week now replaces the one already on the phone
+- Fixed: a household whose main currency is the euro now gets a hryvnia rate automatically, and one whose main currency is not the euro gets a euro rate. Both were silently skipped, so those entries were saved as estimates
+- Changed: the sync on the phone itself (entries made offline, refused entries, edits made mid-sync, re-sync from scratch) and the reading of both exchange-rate sources are now covered by automated tests
+
 ## Version 1.6.7
 
 - Fixed: the app now opens with no connection. A cold start without signal used to show "Failed to fetch" in front of entries that were already on the phone

@@ -123,14 +123,21 @@ has a newer unsent edit, which is still in the outbox and settles on the next ro
 scratch" waits for the request in the air before clearing the mirror. The base currency follows
 the server: the rate pull reports the base its rates are in, and the app switches when it changes.
 
-Exchange rates are not in this stream. `GET /api/fx?since=` returns rates by date; the device asks
-from the newest it holds, and starts over if their base has changed.
+Exchange rates are not in this stream. `GET /api/fx?since=` returns rates by date plus `total`,
+the number of rates stored. The device asks from a week behind the newest it holds, which picks up
+the days the nightly run re-fetches. It replaces its whole copy in two cases: the base of the rates
+has changed, or its row count differs from `total` — which is how rates stored later for earlier
+dates (a backfill) reach a phone that pulling by date would never show them to.
+
+The loop is tested in `tests/unit/sync-client.test.ts`: the real client and Dexie on an in-memory
+IndexedDB, with only the network replaced.
 
 ## Exchange rates
 
 `worker/fx/` fetches from the National Bank of Ukraine (`nbu.ts`) and the European Central Bank
 (`ecb.ts`), choosing a source per base currency and cross-rating through a pivot where the source
-does not quote the pair directly (`resolve.ts`). The nightly run stores the day's rates, then
+does not quote the pair directly (`resolve.ts`). A source does not list its own pivot, so the
+pivot counts as 1 on either side of a pair. The nightly run stores the day's rates, then
 `reconcileEstimatedRates` re-prices rows saved without one. A rate a person typed (`fx_source =
 'manual'`) is never touched. `POST /api/fx/backfill { from, to }` fills a range on demand.
 

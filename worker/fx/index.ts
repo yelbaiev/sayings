@@ -114,7 +114,11 @@ export async function fetchRatesForDate(
       const pivotPerBase = base === pivot ? 1 : published.get(base);
 
       for (const quote of quotes) {
-        const rate = crossRate(published.get(quote), pivotPerBase);
+        // A source does not list its own pivot — NBU has no hryvnia row, the ECB no euro one — so
+        // the pivot as the *quote* is 1 by definition, exactly as it is as the base. Looked up
+        // instead, it was missing, and a household reporting in euro never got a hryvnia rate.
+        const pivotPerQuote = quote === pivot ? 1 : published.get(quote);
+        const rate = crossRate(pivotPerQuote, pivotPerBase);
         if (rate === null) continue;
         out.push({ onDate: iso, quote, rate, source: adapter.source });
       }
@@ -180,6 +184,20 @@ export async function ratesSince(
     .bind(since)
     .all<{ on_date: string; quote: string; rate: number; base: string }>();
   return results;
+}
+
+/**
+ * How many rates are stored, for the client to compare its mirror against.
+ *
+ * The mirror is pulled forward from its newest date, so a rate stored later for an *earlier* date —
+ * a backfill before an import, a day a source missed and the lookback repaired — is below every
+ * device's cursor and would never be fetched. A device whose count differs from this one refetches
+ * the lot. A count rather than a checksum: what goes missing is whole days, and one indexed COUNT is
+ * as cheap as a query gets.
+ */
+export async function rateCount(db: D1Database): Promise<number> {
+  const row = await db.prepare(`SELECT COUNT(*) AS n FROM fx_rates`).first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 function addDays(iso: string, days: number): string {

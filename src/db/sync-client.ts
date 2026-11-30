@@ -291,53 +291,89 @@ export async function retryRejected(): Promise<void> {
 }
 
 /**
+ * How many days behind its newest rate a routine pull starts.
+ *
+ * The server re-fetches the last few days every night, because a source can publish late or revise.
+ * Starting exactly at the newest date held would never see those corrections.
+ */
+const RATE_LOOKBACK_DAYS = 7;
+
+/** The server total a full refetch was last made for, so a mismatch that will not clear cannot loop. */
+let refetchedForTotal: number | null = null;
+
+function daysBefore(iso: string, days: number): string {
+  const [y, m, d] = iso.split("-").map(Number) as [number, number, number];
+  const date = new Date(Date.UTC(y, m - 1, d));
+  date.setUTCDate(date.getUTCDate() - days);
+  return date.toISOString().slice(0, 10);
+}
+
+/**
  * Mirrors FX rates.
  *
  * A separate pull from the household revision stream because rates are public reference data
  * with no owner and no conflicts — dating them is a simpler and cheaper cursor than a rev.
- * Fetches from the newest rate already held, so the usual case transfers a day or two.
+ * Fetches from just behind the newest rate already held, so the usual case transfers a week.
+ *
+ * `everything` replaces the mirror outright. Two things ask for it: a base change, and a mirror
+ * whose row count differs from the server's.
  */
-async function pullFxRates(): Promise<void> {
-  const newest = await db.fxRates.orderBy("on_date").last();
-  const since = newest?.on_date ?? "1970-01-01";
+async function pullFxRates(everything = false): Promise<void> {
+  const newest = everything ? undefined : await db.fxRates.orderBy("on_date").last();
+  const since = newest ? daysBefore(newest.on_date, RATE_LOOKBACK_DAYS) : "1970-01-01";
 
-  const { rates } = await apiFetch<{
+  const { rates, total } = await apiFetch<{
     rates: { on_date: string; quote: string; rate: number; base?: string }[];
+    /** Rates the server holds in all. Absent from a server older than 1.6.8. */
+    total?: number;
   }>(`/api/fx?since=${since}`);
-
-  if (rates.length === 0) return;
 
   /*
    * A base change invalidates the whole mirror, not just the days since.
    *
-   * The pull is deliberately forward-only — from the newest rate held — which is what makes the usual
-   * case a day or two of transfer. That same property means a base change would leave every
-   * historical rate expressed in the old currency, unreachable and wrong, with reports quietly
-   * mixing two bases. Noticing the mismatch and starting over is cheap: a few thousand small rows.
+   * The pull is deliberately forward-only, which is what makes the usual case a few days of
+   * transfer. That same property means a base change would leave every historical rate expressed in
+   * the old currency, unreachable and wrong, with reports quietly mixing two bases. Noticing the
+   * mismatch and starting over is cheap: a few thousand small rows.
    */
   const incomingBase = rates[0]?.base;
   // Told to the app, which read the base once at boot: after a change made on the other phone, a
   // session left open here would otherwise keep pricing new entries in the old currency.
   if (incomingBase && incomingBase !== snapshot.serverBase) emit({ serverBase: incomingBase });
-  if (incomingBase && newest?.base && newest.base !== incomingBase) {
-    await db.fxRates.clear();
-    clearRateCache();
-    // Re-entered rather than continued, so the refetch starts from the beginning of history.
-    return pullFxRates();
+  if (incomingBase && newest?.base && newest.base !== incomingBase) return pullFxRates(true);
+
+  const rows = rates.map((rate) => ({
+    key: fxKey(rate.on_date, rate.quote),
+    on_date: rate.on_date,
+    quote: rate.quote,
+    rate: rate.rate,
+    ...(rate.base ? { base: rate.base } : {}),
+  }));
+
+  if (everything) {
+    // One transaction, so a reader never sees the mirror empty between the clear and the fill.
+    await db.transaction("rw", db.fxRates, async () => {
+      await db.fxRates.clear();
+      await db.fxRates.bulkPut(rows);
+    });
+  } else if (rows.length > 0) {
+    await db.fxRates.bulkPut(rows);
   }
 
-  await db.fxRates.bulkPut(
-    rates.map((rate) => ({
-      key: fxKey(rate.on_date, rate.quote),
-      on_date: rate.on_date,
-      quote: rate.quote,
-      rate: rate.rate,
-      ...(rate.base ? { base: rate.base } : {}),
-    })),
-  );
-
   // The lookup cache is now stale.
-  clearRateCache();
+  if (everything || rows.length > 0) clearRateCache();
+
+  /*
+   * Rates stored for dates *behind* the newest one held: a backfill run before importing old
+   * history, or a day the source missed and the server repaired later. Forward-only pulling never
+   * reaches them, so the phone went on pricing those dates from the nearest earlier rate — or, with
+   * none, at 1 and flagged as an estimate — while the server had the real figure. The count says
+   * they exist; fetching the lot is a few hundred kilobytes, once.
+   */
+  if (everything || total === undefined || total === refetchedForTotal) return;
+  if ((await db.fxRates.count()) === total) return;
+  refetchedForTotal = total;
+  return pullFxRates(true);
 }
 
 function scheduleRetry(): void {
