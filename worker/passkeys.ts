@@ -21,9 +21,9 @@ import { avatarColorFor, bumpRevStatement, REV_IN_BATCH, type MemberRecord } fro
  *
  * Two rules carry the security:
  *
- *  - **Claiming requires an empty household.** A deployment with members refuses the ceremony
- *    outright, so the claim window is the minutes between deploying and opening the URL — and what
- *    an attacker could claim in that window is an empty database.
+ *  - **Claiming requires an empty household.** A deployment with any member row, removed ones
+ *    included, refuses the ceremony outright, so the claim window is the minutes between deploying
+ *    and opening the URL — and what an attacker could claim in that window is an empty database.
  *  - **Nothing stored is replayable.** Session and invite tokens are random 256-bit values whose
  *    SHA-256 lives in D1; a database read-out yields hashes, not logins. WebAuthn challenges are
  *    single-use rows deleted on verification.
@@ -88,14 +88,23 @@ async function storeChallenge(
   return id;
 }
 
-/** Fetch-and-delete: a challenge answers exactly once, right or wrong. */
+/**
+ * Fetch-and-delete: a challenge answers exactly once, right or wrong.
+ *
+ * One statement, because "exactly once" has to hold for requests that arrive together. Read and
+ * delete used to be two, and three simultaneous sign-ins carrying the same passkey response all read
+ * the challenge before any of them deleted it — three sessions from one answer.
+ */
 async function takeChallenge(
   db: D1Database,
   id: string,
   kind: string,
 ): Promise<{ challenge: string; invite_hash: string | null; member_id: string | null } | null> {
   const row = await db
-    .prepare(`SELECT challenge, kind, invite_hash, member_id, created_at FROM auth_challenges WHERE id = ?`)
+    .prepare(
+      `DELETE FROM auth_challenges WHERE id = ?
+       RETURNING challenge, kind, invite_hash, member_id, created_at`,
+    )
     .bind(id)
     .first<{
       challenge: string;
@@ -104,7 +113,6 @@ async function takeChallenge(
       member_id: string | null;
       created_at: number;
     }>();
-  await db.prepare(`DELETE FROM auth_challenges WHERE id = ?`).bind(id).run();
 
   if (!row || row.kind !== kind) return null;
   if (Date.now() - row.created_at > CHALLENGE_TTL_MS) return null;
@@ -191,11 +199,15 @@ export function readSessionToken(request: Request): string | null {
 
 /* ------------------------------------------------------------------------------ claim */
 
-async function memberCount(db: D1Database): Promise<number> {
-  const row = await db
-    .prepare(`SELECT COUNT(*) AS count FROM members WHERE deleted = 0`)
-    .first<{ count: number }>();
-  return row?.count ?? 0;
+/**
+ * Whether anybody has ever been a member here.
+ *
+ * Removed members count. "Unclaimed" used to mean "no *active* member", so a household whose members
+ * had all been removed could be claimed by any visitor — together with everything in it. Nothing in
+ * the app removes a member today, which is the time to close this rather than the day something does.
+ */
+async function isClaimed(db: D1Database): Promise<boolean> {
+  return (await db.prepare(`SELECT 1 AS claimed FROM members LIMIT 1`).first()) !== null;
 }
 
 /**
@@ -206,7 +218,7 @@ async function memberCount(db: D1Database): Promise<number> {
  * minutes, on an unguessable hostname, for an empty database.
  */
 export async function claimOptions(db: D1Database, request: Request) {
-  if ((await memberCount(db)) > 0) throw new AuthFlowError("already claimed", 409);
+  if (await isClaimed(db)) throw new AuthFlowError("already claimed", 409);
   return registrationOptions(db, request, "claim", {});
 }
 
@@ -215,16 +227,15 @@ export async function claimVerify(
   request: Request,
   body: { challengeId: string; name: string; response: RegistrationResponseJSON },
 ): Promise<{ member: MemberRecord; sessionToken: string }> {
-  if ((await memberCount(db)) > 0) throw new AuthFlowError("already claimed", 409);
+  if (await isClaimed(db)) throw new AuthFlowError("already claimed", 409);
   const parsed = await verifyRegistration(db, request, body.challengeId, "claim", body.response);
   /*
    * The check above is a courtesy; this is the gate. Two people finishing the ceremony at the same
-   * moment both pass a count taken before either has written, and both became owners. The insert
+   * moment both pass a check made before either has written, and both became owners. The insert
    * itself now carries the condition, so the database decides, and exactly one of them gets a row.
    */
-  const member = await createMember(db, body.name, "owner", { onlyIfUnclaimed: true });
+  const member = await enrol(db, body.name, "owner", parsed, { unclaimed: true });
   if (!member) throw new AuthFlowError("already claimed", 409);
-  await storeCredential(db, member.id, parsed, body.name);
   return { member, sessionToken: await createSession(db, member.id) };
 }
 
@@ -271,30 +282,12 @@ export async function inviteVerify(
 ): Promise<{ member: MemberRecord; sessionToken: string }> {
   const inviteHash = await validInviteHash(db, body.inviteToken);
   const parsed = await verifyRegistration(db, request, body.challengeId, "invite", body.response, inviteHash);
-  // Marked used *before* the member lands: a failure between the two wastes an invite, which the
-  // owner can reissue in a tap — the other order could let one link mint two members.
-  if (!(await consumeInvite(db, inviteHash))) {
-    throw new AuthFlowError("invite is invalid or expired", 403);
-  }
-  const member = (await createMember(db, body.name, "member"))!;
-  await storeCredential(db, member.id, parsed, body.name);
+  // The validity check above is a courtesy, as in claimVerify: two requests racing on one link both
+  // pass it. The member insert is conditional on the invite still being unused, and spends it in
+  // the same transaction, so one link makes one member.
+  const member = await enrol(db, body.name, "member", parsed, { inviteHash });
+  if (!member) throw new AuthFlowError("invite is invalid or expired", 403);
   return { member, sessionToken: await createSession(db, member.id) };
-}
-
-/**
- * Marks an invite used, and says whether this call was the one that did.
- *
- * Whoever marks it first gets the member. Two requests racing on one link both pass the validity
- * check before either marks it; the update's own `used_at IS NULL` guard lets exactly one of them
- * through, but only if its result is read — unread, the second request went on to mint a second
- * member from a single-use invite.
- */
-export async function consumeInvite(db: D1Database, inviteHash: string): Promise<boolean> {
-  const result = await db
-    .prepare(`UPDATE invites SET used_at = ? WHERE token_hash = ? AND used_at IS NULL`)
-    .bind(Date.now(), inviteHash)
-    .run();
-  return result.meta.changes === 1;
 }
 
 /* ------------------------------------------------------------------------------ login */
@@ -335,7 +328,9 @@ export async function loginVerify(
       default_account_id: string | null;
       role: string;
     }>();
-  if (!credential) throw new AuthFlowError("unknown credential", 403);
+  // The same words as a failed signature: a different answer here would tell anyone holding a login
+  // challenge whether a given passkey id is registered.
+  if (!credential) throw new AuthFlowError("verification failed", 403);
 
   const { rpID, origin } = rpFrom(request);
   const result = await refusing(() =>
@@ -445,41 +440,31 @@ async function verifyRegistration(
   return result.registrationInfo;
 }
 
-async function storeCredential(
-  db: D1Database,
-  memberId: string,
-  info: { credential: { id: string; publicKey: Uint8Array; counter: number; transports?: string[] } },
-  label: string,
-): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO credentials (id, member_id, public_key, counter, transports, label, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      info.credential.id,
-      memberId,
-      base64url(info.credential.publicKey),
-      info.credential.counter,
-      JSON.stringify(info.credential.transports ?? []),
-      label.slice(0, 60),
-      Date.now(),
-    )
-    .run();
-}
+type RegisteredCredential = {
+  credential: { id: string; publicKey: Uint8Array; counter: number; transports?: string[] };
+};
 
 /**
+ * Creates a member together with their first passkey, or nothing.
+ *
+ * One transaction holds the gate, the member, the passkey and — for an invite — the spending of it.
+ * They used to be separate round trips, and a failure between them left a member who could never
+ * sign in: on a claim that was an owner without a passkey, and an installation answering "already
+ * claimed" to everybody until someone ran SQL; on an invite it was a spent link and a ghost in the
+ * members list. Returns null when the gate refuses: the household is already claimed, or the invite
+ * has been used or has expired.
+ *
  * A passkey member has no verified email — there is deliberately no email anywhere in this flow —
  * so the unique `email` column gets a synthetic, clearly-synthetic placeholder. Everything that
  * displays a person uses `display_name`; if Access is later put in front, its real email simply
  * provisions a separate member row, which is correct: they are different identities.
  */
-async function createMember(
+async function enrol(
   db: D1Database,
   name: string,
   role: "owner" | "member",
-  /** Insert only while the household has no members; returns null when it already has one. */
-  options: { onlyIfUnclaimed?: boolean } = {},
+  info: RegisteredCredential,
+  gate: { unclaimed: true } | { inviteHash: string },
 ): Promise<MemberRecord | null> {
   const id = crypto.randomUUID();
   const member: MemberRecord = {
@@ -491,8 +476,13 @@ async function createMember(
     role,
   };
   const now = Date.now();
-  // One batch: the rev and the row it labels become visible together. See bumpRevStatement.
-  const results = await db.batch([
+  const invited = "inviteHash" in gate;
+  const condition = invited
+    ? `WHERE EXISTS (SELECT 1 FROM invites WHERE token_hash = ? AND used_at IS NULL AND expires_at >= ?)`
+    : `WHERE NOT EXISTS (SELECT 1 FROM members)`;
+
+  const statements = [
+    // The rev and the row it labels become visible together. See bumpRevStatement.
     bumpRevStatement(db),
     db
       .prepare(
@@ -500,7 +490,7 @@ async function createMember(
            (id, household_id, email, display_name, avatar_color, locale, role,
             created_at, rev, updated_at, updated_by, deleted)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ${REV_IN_BATCH}, ?, ?, 0
-          ${options.onlyIfUnclaimed ? "WHERE NOT EXISTS (SELECT 1 FROM members WHERE deleted = 0)" : ""}`,
+          ${condition}`,
       )
       .bind(
         member.id,
@@ -514,9 +504,54 @@ async function createMember(
         HOUSEHOLD_ID,
         now,
         member.id,
+        ...(invited ? [gate.inviteHash, now] : []),
       ),
-  ]);
-  // A refused claim still spends a rev, which costs nothing: revs only need to rise.
+    // Only if the member landed: without the condition a refused gate would fail the foreign key
+    // and turn a plain refusal into an error.
+    db
+      .prepare(
+        `INSERT INTO credentials (id, member_id, public_key, counter, transports, label, created_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM members WHERE id = ?)`,
+      )
+      .bind(
+        info.credential.id,
+        member.id,
+        base64url(info.credential.publicKey),
+        info.credential.counter,
+        JSON.stringify(info.credential.transports ?? []),
+        name.slice(0, 60),
+        now,
+        member.id,
+      ),
+  ];
+  if (invited) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE invites SET used_at = ?
+            WHERE token_hash = ? AND used_at IS NULL
+              AND EXISTS (SELECT 1 FROM members WHERE id = ?)`,
+        )
+        .bind(now, gate.inviteHash, member.id),
+    );
+  }
+
+  let results: D1Result[];
+  try {
+    results = await db.batch(statements);
+  } catch (error) {
+    /*
+     * A passkey id that is already registered. The id is chosen by whoever is registering, so this
+     * is reachable on purpose. The whole transaction is undone — no member, and the invite is still
+     * good — and the answer is the ordinary refusal, which does not confirm that the id exists.
+     */
+    if (error instanceof Error && /UNIQUE constraint failed: credentials\.id/.test(error.message)) {
+      throw new AuthFlowError("verification failed", 403);
+    }
+    throw error;
+  }
+  // A refused gate still spends a rev, which costs nothing: revs only need to rise.
   if (results[1]?.meta.changes !== 1) return null;
   return member;
 }

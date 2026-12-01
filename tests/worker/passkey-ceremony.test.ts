@@ -82,6 +82,16 @@ describe("claiming an installation", () => {
     expect(keys!.n).toBe(1);
   });
 
+  it("stays claimed when every member has been removed", async () => {
+    // "Unclaimed" once meant "no active member", which handed a household whose members had all
+    // been removed, and everything in it, to the next visitor.
+    await claim(await createPasskey());
+    await env.DB.prepare(`UPDATE members SET deleted = 1`).run();
+
+    await expect(claimOptions(env.DB, request())).rejects.toMatchObject({ status: 409 });
+    await expect(claim(await createPasskey())).rejects.toMatchObject({ status: 409 });
+  });
+
   it("refuses a response made for another site", async () => {
     const passkey = await createPasskey();
     const { challengeId, options } = await claimOptions(env.DB, request());
@@ -115,6 +125,23 @@ describe("signing in", () => {
 
     await loginVerify(env.DB, request(), body({ challengeId, response }));
     await expect(loginVerify(env.DB, request(), body({ challengeId, response }))).rejects.toMatchObject(refused);
+  });
+
+  it("makes one session from one response, however many requests carry it", async () => {
+    const passkey = await createPasskey();
+    await claim(passkey);
+    await env.DB.prepare(`DELETE FROM auth_sessions`).run();
+    const { challengeId, options } = await loginOptions(env.DB, request());
+    const response = await passkey.login(options, ORIGIN);
+
+    // Together, so each one starts before any other has finished with the challenge.
+    const results = await Promise.allSettled(
+      [1, 2, 3].map(() => loginVerify(env.DB, request(), body({ challengeId, response }))),
+    );
+
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    const sessions = await env.DB.prepare(`SELECT COUNT(*) AS n FROM auth_sessions`).first<{ n: number }>();
+    expect(sessions!.n).toBe(1);
   });
 
   it("refuses an answer to a different challenge", async () => {
@@ -197,5 +224,58 @@ describe("joining by invite", () => {
         body({ challengeId, inviteToken: two, name: "X", response: await passkey.register(options, ORIGIN) }),
       ),
     ).rejects.toMatchObject(refused);
+  });
+
+  it("makes one member when two people finish on the same link at the same moment", async () => {
+    const { member: owner } = await claim(await createPasskey());
+    const inviteToken = await createInvite(env.DB, owner.id);
+    // Both start while the link is good, so both hold a valid challenge and pass the first check.
+    const [first, second] = [await createPasskey(), await createPasskey()];
+    const [a, b] = [
+      await inviteOptions(env.DB, request(), inviteToken),
+      await inviteOptions(env.DB, request(), inviteToken),
+    ];
+
+    const results = await Promise.allSettled([
+      inviteVerify(env.DB, request(), body({ challengeId: a.challengeId, inviteToken, name: "A", response: await first.register(a.options, ORIGIN) })),
+      inviteVerify(env.DB, request(), body({ challengeId: b.challengeId, inviteToken, name: "B", response: await second.register(b.options, ORIGIN) })),
+    ]);
+
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    const lost = results.find((result) => result.status === "rejected") as PromiseRejectedResult;
+    expect(lost.reason).toMatchObject(refused);
+    const members = await env.DB.prepare(`SELECT COUNT(*) AS n FROM members`).first<{ n: number }>();
+    const keys = await env.DB.prepare(`SELECT COUNT(*) AS n FROM credentials`).first<{ n: number }>();
+    expect(members!.n).toBe(2);
+    expect(keys!.n).toBe(2);
+  });
+
+  it("leaves nothing behind, and the link still good, when the passkey cannot be saved", async () => {
+    // A passkey id that is already registered: the id is the registrant's to choose. This used to
+    // spend the invite and leave a member with no passkey, who could never sign in.
+    const ownerKey = await createPasskey();
+    const { member: owner } = await claim(ownerKey);
+    const inviteToken = await createInvite(env.DB, owner.id);
+
+    await expect(join(ownerKey, inviteToken)).rejects.toMatchObject(refused);
+    const members = await env.DB.prepare(`SELECT COUNT(*) AS n FROM members`).first<{ n: number }>();
+    expect(members!.n).toBe(1);
+
+    const { member } = await join(await createPasskey(), inviteToken);
+    expect(member.role).toBe("member");
+  });
+
+  it("refuses a link that expired while the passkey prompt was open", async () => {
+    const { member: owner } = await claim(await createPasskey());
+    const inviteToken = await createInvite(env.DB, owner.id);
+    const passkey = await createPasskey();
+    const { challengeId, options } = await inviteOptions(env.DB, request(), inviteToken);
+    await env.DB.prepare(`UPDATE invites SET expires_at = 1`).run();
+
+    await expect(
+      inviteVerify(env.DB, request(), body({ challengeId, inviteToken, name: "Late", response: await passkey.register(options, ORIGIN) })),
+    ).rejects.toMatchObject(refused);
+    const members = await env.DB.prepare(`SELECT COUNT(*) AS n FROM members`).first<{ n: number }>();
+    expect(members!.n).toBe(1);
   });
 });

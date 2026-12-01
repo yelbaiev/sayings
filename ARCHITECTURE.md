@@ -69,12 +69,21 @@ Passkey-first (ADR 0008). The Worker accepts either of two proofs, checked in th
    accepted. An Access identity gets a member row on first sight.
 
 A new installation has no members and offers only **claim**: the first passkey registered becomes
-the owner, and an installation with members refuses claiming for good. The owner's row is inserted
-only if there is still no member, in the insert itself, so two people finishing a claim at the same
-moment cannot both become owners. A response that fails WebAuthn verification — wrong challenge,
-wrong site, bad signature — is answered 403. The owner mints one-time
-invite links (`POST /api/invites`, 48 hours, stored hashed); whoever opens one registers their own
-passkey. Challenges are single-use rows with a ten-minute life.
+the owner, and an installation with members refuses claiming for good. "No members" means an empty
+`members` table: a removed (soft-deleted) member still counts, so a household whose members have all
+been removed cannot be claimed by a visitor. The same rule decides the owner on the Access path
+(`ensureMember`). In both, the condition is part of the insert itself, so two people arriving at the
+same moment cannot both become owners.
+
+A member and their first passkey are written in one transaction (`enrol` in `worker/passkeys.ts`),
+together with the gate that allows it: the empty table for a claim, or an unused, unexpired invite,
+which the same transaction marks used. If any part fails, including a passkey id that is already
+registered, nothing is written and the invite stays good. The owner mints one-time invite links
+(`POST /api/invites`, 48 hours, stored hashed); whoever opens one registers their own passkey.
+
+A response that fails WebAuthn verification — wrong challenge, wrong site, bad signature, or a
+passkey nobody registered — is answered 403 with the same message. Challenges have a ten-minute life
+and are read and deleted in one statement, so one answers once even when requests arrive together.
 
 The order of registrations in `worker/index.ts` is what decides who a route answers: in Hono, a
 handler registered above a middleware never passes through it. Above the sign-in wall, on purpose:

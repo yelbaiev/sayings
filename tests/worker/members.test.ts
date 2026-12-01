@@ -39,6 +39,25 @@ describe("household size", () => {
     expect(second.role).toBe("member");
   });
 
+  it("makes one owner when two people open a fresh installation at the same moment", async () => {
+    // The role came from a count taken before the insert, so both counted zero and both owned it.
+    const members = await Promise.all(
+      ["a@example.com", "b@example.com", "c@example.com"].map((email) =>
+        ensureMember(env.DB, { email, sub: email } as never),
+      ),
+    );
+    expect(members.filter((member) => member.role === "owner")).toHaveLength(1);
+    const stored = await env.DB.prepare(`SELECT COUNT(*) AS n FROM members WHERE role = 'owner'`).first<{ n: number }>();
+    expect(stored!.n).toBe(1);
+  });
+
+  it("does not hand ownership to a newcomer because the members before them were removed", async () => {
+    await ensureMember(env.DB, { email: "a@example.com", sub: "a" } as never);
+    await env.DB.prepare(`UPDATE members SET deleted = 1`).run();
+    const later = await ensureMember(env.DB, { email: "b@example.com", sub: "b" } as never);
+    expect(later.role).toBe("member");
+  });
+
   it("gives six members six distinct colours", async () => {
     /*
      * The avatar is what tells two people apart at a glance in a shared list. With four colours and

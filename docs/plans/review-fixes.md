@@ -57,5 +57,14 @@ after each, commit per group, bump and push once at the end.
 - [x] Whole-ledger reads measured; one shared read instead of one per hook
 - [x] `EntrySheet.tsx` and `charts.tsx` split
 
+## Security review of 1.6.9 (ships as 1.7.0)
+- [x] Member and first passkey written in one transaction, with the claim or invite gate
+- [x] Access path decides the owner in the insert
+- [x] "Unclaimed" means an empty members table, not "no active member"
+- [x] Challenge read and deleted in one statement
+- [x] Unknown passkey answered like a failed check
+- [ ] Not changed: during a large push a member's own `role`/`deleted`/`email` are read when the row is
+      queued and written up to 49 rows later. Nothing changes those fields server-side today.
+
 ## Still open
 - Nothing has been checked on a real phone.

@@ -203,13 +203,6 @@ export async function ensureMember(db: D1Database, identity: AccessIdentity): Pr
 
   if (existing) return existing;
 
-  // Still counted, but only to decide the first member's role: whoever arrives first owns the
-  // household, and everyone after is a member.
-  const { count } = (await db
-    .prepare(`SELECT COUNT(*) AS count FROM members WHERE household_id = ? AND deleted = 0`)
-    .bind(HOUSEHOLD_ID)
-    .first<{ count: number }>()) ?? { count: 0 };
-
   const now = Date.now();
   const localPart = identity.email.split("@")[0] ?? identity.email;
   const displayName = localPart.charAt(0).toUpperCase() + localPart.slice(1);
@@ -219,18 +212,28 @@ export async function ensureMember(db: D1Database, identity: AccessIdentity): Pr
     email: identity.email,
     display_name: displayName,
     locale: "en",
-    role: count === 0 ? "owner" : "member",
+    role: "member",
   };
 
-  // One batch: the rev and the row it labels become visible together. See bumpRevStatement.
-  await db.batch([
+  /*
+   * Whoever arrives first owns the household, and the insert is what decides who that was. The role
+   * used to come from a count taken beforehand, so two people opening a fresh installation at the
+   * same moment both counted zero and both became owner. "First" means the table is empty: a
+   * removed member still counts, as it does for a passkey claim.
+   *
+   * One batch: the rev and the row it labels become visible together. See bumpRevStatement.
+   */
+  const results = await db.batch<{ role: string }>([
     bumpRevStatement(db),
     db
       .prepare(
         `INSERT INTO members
            (id, household_id, email, display_name, avatar_color, locale, role,
             created_at, rev, updated_at, updated_by, deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${REV_IN_BATCH}, ?, ?, 0)`,
+         SELECT ?, ?, ?, ?, ?, ?,
+                CASE WHEN EXISTS (SELECT 1 FROM members) THEN 'member' ELSE 'owner' END,
+                ?, ${REV_IN_BATCH}, ?, ?, 0
+         RETURNING role`,
       )
       .bind(
         member.id,
@@ -239,7 +242,6 @@ export async function ensureMember(db: D1Database, identity: AccessIdentity): Pr
         member.display_name,
         avatarColorFor(member.id),
         member.locale,
-        member.role,
         now,
         HOUSEHOLD_ID,
         now,
@@ -247,7 +249,9 @@ export async function ensureMember(db: D1Database, identity: AccessIdentity): Pr
       ),
   ]);
 
-  return member;
+  const role = results[1]?.results[0]?.role;
+  if (!role) throw new Error("the member row was not written");
+  return { ...member, role };
 }
 
 /**

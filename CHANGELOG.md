@@ -1,5 +1,13 @@
 # Changelog
 
+## Version 1.7.0
+
+- Fixed: joining by invite or claiming an installation now saves the person and their passkey together. A failure halfway used to leave a member who could never sign in, and on an invite it also used up the link; now nothing is saved and the link stays good.
+- Fixed: with Cloudflare Access, two people opening a fresh installation at the same moment could both become owner. Exactly one does.
+- Fixed: an installation whose members had all been removed could be claimed by any visitor. Removed members now count, so it stays claimed. The documented "lost every passkey" reset still works, because it deletes the member rows outright.
+- Fixed: one passkey response could sign in several times if the requests arrived together. It now signs in once.
+- Changed: signing in with a passkey that is not registered gets the same refusal as a failed check, so the answer no longer reveals whether a passkey id exists.
+
 ## Version 1.6.9
 
 - Fixed: two people opening a brand-new installation at the same moment can no longer both become its owner

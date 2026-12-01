@@ -135,7 +135,7 @@ redirect), and the `/api/auth/*` passkey ceremonies. Everything else requires a 
 
 ## Known audit findings
 
-`npm audit --omit=dev` — what ships — is clean as of 1.6.9. The deployed Worker bundle contains
+`npm audit --omit=dev` — what ships — is clean as of 1.7.0. The deployed Worker bundle contains
 Hono, jose, `@simplewebauthn/server`, zod and the app code.
 
 Plain `npm audit` still reports findings in the development toolchain (`miniflare` and

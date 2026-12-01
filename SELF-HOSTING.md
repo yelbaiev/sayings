@@ -47,7 +47,7 @@ There is no password and no email anywhere in this flow.
 **Do this right after deploying.** Until claimed, anyone who knows the URL could claim it — the
 window is the minutes between the deploy finishing and you opening the page, and what it exposes is
 an empty database, but there is no reason to leave the door open. A deployment with members refuses
-claiming permanently.
+claiming permanently, and that includes members who have since been removed.
 
 Invite your household from **Settings → Invite a person**: it creates a one-time link valid 48
 hours. Send it over whatever messenger you already use; the person opens it, picks a name, creates
